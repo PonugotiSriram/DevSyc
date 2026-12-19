@@ -107,16 +107,16 @@ const Sidebar = () => {
     { name: "Collab", link: "/collab", icon: <CodeIcon /> },
     { name: "Quiz", link: "/test", icon: <QuizIcon /> },
     {
-      name: "Chat Room",
-      link: "/forums",
-      icon: <ForumIcon />,
-      badge: unreadChat > 0 ? (unreadChat > 9 ? "9+" : unreadChat) : null,
-    },
-    {
       name: "Video Call",
       link: "/videoCall",
       icon: <VideoChatRoundedIcon />,
       indicator: isInCall ? "bg-emerald-500 animate-pulse" : null,
+    },
+    {
+      name: "Chat Room",
+      link: "/forums",
+      icon: <ForumIcon />,
+      badge: unreadChat > 0 ? (unreadChat > 9 ? "9+" : unreadChat) : null,
     },
     { name: "Test Dashboard", link: "/testDashboard", icon: <DashboardCustomizeRoundedIcon /> },
     { name: "Test Setup", link: "/testSetup", icon: <BuildRoundedIcon /> },
