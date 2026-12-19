@@ -148,7 +148,8 @@ io.on("connection", (socket) => {
 
   socket.on("editor", ({ change, code }) => {
     try {
-      io.to(code).emit("editor", change);
+      if (!code || typeof change !== "string") return;
+      socket.to(code).emit("editor", change);
     } catch (error) {
       console.error("Error in editor:", error);
     }

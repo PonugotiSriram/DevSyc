@@ -49,6 +49,8 @@ const CodeCollab = () => {
 
   const nav = useNavigate();
   const editorRef = useRef(null);
+  const isRemoteUpdateRef = useRef(false);
+  const lastRemoteValueRef = useRef(null);
   const [value, setValue] = useState("");
   const [output, setOutput] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -106,21 +108,34 @@ const CodeCollab = () => {
     ];
     setQuestions(dummyQuestions);
 
-    socket.on("editor", (change) => {
-      if (change !== value && editorRef.current?.getValue() !== change) {
-        setValue(change);
+    const handleRemoteEditor = (payload) => {
+      if (payload && typeof payload === "object" && payload.senderId === socket.id) {
+        return;
       }
-    });
+      const change = typeof payload === "string" ? payload : payload?.change;
+      if (typeof change !== "string") return;
+      if (editorRef.current?.getValue() === change) return;
 
-    socket.on("leave-room", ({ code, client }) => {
-      toast.info(`${client} left room ${code}`);
-    });
+      lastRemoteValueRef.current = change;
+      isRemoteUpdateRef.current = true;
+      setValue((prev) => (prev === change ? prev : change));
+      setTimeout(() => {
+        isRemoteUpdateRef.current = false;
+      }, 0);
+    };
+
+    const handleLeaveRoom = ({ code, client: leavingClient }) => {
+      toast.info(`${leavingClient} left room ${code}`);
+    };
+
+    socket.on("editor", handleRemoteEditor);
+    socket.on("leave-room", handleLeaveRoom);
 
     return () => {
-      socket.off("editor");
-      socket.off("leave-room");
+      socket.off("editor", handleRemoteEditor);
+      socket.off("leave-room", handleLeaveRoom);
     };
-  }, [value, roomCode, client, nav]);
+  }, [roomCode, client, nav]);
 
   const onMount = (editor) => {
     editorRef.current = editor;
@@ -129,6 +144,7 @@ const CodeCollab = () => {
 
   const handleEditor = useCallback(
     debounce((newValue) => {
+      if (!roomCode) return;
       socket.emit("editor", { change: newValue, code: roomCode });
     }, 500),
     [roomCode]
@@ -159,8 +175,11 @@ const CodeCollab = () => {
 
   const resetCode = () => {
     const resetValue = `// Code reset at ${new Date().toLocaleTimeString()}`;
+    handleEditor.cancel();
     setValue(resetValue);
-    socket.emit("editor", { change: resetValue, code: roomCode });
+    if (roomCode) {
+      socket.emit("editor", { change: resetValue, code: roomCode });
+    }
   };
 
   const nextQuestion = () =>
@@ -277,8 +296,14 @@ const CodeCollab = () => {
               value={value}
               onMount={onMount}
               onChange={(newValue) => {
-                setValue(newValue);
-                handleEditor(newValue);
+                const nextValue = newValue ?? "";
+                if (isRemoteUpdateRef.current && nextValue === lastRemoteValueRef.current) {
+                  isRemoteUpdateRef.current = false;
+                  return;
+                }
+                isRemoteUpdateRef.current = false;
+                setValue(nextValue);
+                handleEditor(nextValue);
               }}
               options={{
                 fontSize: 14,
