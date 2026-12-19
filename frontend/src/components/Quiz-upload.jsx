@@ -1,6 +1,7 @@
 ﻿import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
+import { toast } from "react-toastify";
 import { BACKEND_URL } from "../config";
 
 // -- SVG Icons -----------------------------------------------------------------
@@ -111,16 +112,23 @@ export function QuizUpload({ onQuizUpload, roomCode }) {
         onQuizUpload();
         setTimeout(() => nav("/test", { state: { roomCode } }), 800);
       } else {
-        setGenError(res.data?.message || "Generation failed. Please try again.");
+        const msg =
+          res.data?.error ||
+          res.data?.message ||
+          "Generation failed. Please try again.";
+        setGenError(msg);
+        setGenStatus("");
+        toast.error(msg);
       }
     } catch (err) {
-      setGenError(
-        "Error: " +
-          (err.response?.data?.error ||
-            err.response?.data?.message ||
-            err.message ||
-            "Unknown error")
-      );
+      const msg =
+        err.response?.data?.error ||
+        err.response?.data?.message ||
+        err.message ||
+        "Unknown error";
+      setGenError("Error: " + msg);
+      setGenStatus("");
+      toast.error(msg);
     } finally {
       setIsGenerating(false);
     }

@@ -3,6 +3,7 @@ import { RoomEntry } from "../components/Room-entry";
 import { QuizUpload } from "../components/Quiz-upload";
 import { QuizRenderer } from "../components/Quiz-render";
 import { useNavigate } from "react-router-dom";
+import { toast } from "react-toastify";
 import { BACKEND_URL } from "../config";
 
 // --- SVG Icons for a polished look ---
@@ -130,7 +131,7 @@ export default function Test() {
   const generateQuiz = async () => {
     try {
       if (!quizSubject.trim()) {
-        alert("Please enter a subject."); // You might want to replace alerts with a styled modal
+        toast.error("Please enter a subject.");
         return;
       }
 
@@ -148,17 +149,18 @@ export default function Test() {
       );
 
       const data = await response.json();
-      if (response.ok && data.success !== false) {
+      if (response.ok && data.success) {
         if (Array.isArray(data.quizData)) {
           setQuizData(data.quizData);
         }
         setView("quizRender");
       } else {
-        alert(data.error || data.message || "Failed to generate quiz.");
+        const msg = data.error || data.message || "Failed to generate quiz.";
+        toast.error(msg);
       }
     } catch (err) {
       console.error("Error:", err);
-      alert("An error occurred while generating the quiz.");
+      toast.error(err.message || "An error occurred while generating the quiz.");
     }
   };
 

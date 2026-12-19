@@ -4,6 +4,7 @@ import { jsonrepair } from "jsonrepair";
 dotenv.config();
 
 const API_KEY = process.env.GROQ_API_KEY || process.env.ApiKey;
+const GROQ_MODEL = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
 
 export async function generateQuiz(subjects, difficulty) {
   if (!API_KEY) {
@@ -32,7 +33,7 @@ Return ONLY a pure JSON array of 5 objects with no extra text or markdown:
     const res = await axios.post(
       "https://api.groq.com/openai/v1/chat/completions",
       {
-        model: "qwen/qwen3.8-27b",
+        model: GROQ_MODEL,
         messages: [{ role: "user", content: prompt }],
         temperature: 0.3,
       },
@@ -53,7 +54,16 @@ Return ONLY a pure JSON array of 5 objects with no extra text or markdown:
     if (!questions.length) throw new Error("Empty questions array returned");
     return questions;
   } catch (err) {
-    console.error("Direct Groq Call Failed:", err.response?.data || err.message);
-    throw err;
+    const apiError = err.response?.data || err.message;
+    console.error("Groq API Error:", {
+      model: GROQ_MODEL,
+      status: err.response?.status,
+      error: apiError,
+    });
+    const detail =
+      typeof apiError === "string"
+        ? apiError
+        : apiError?.error?.message || err.message || "Unknown Groq API error";
+    throw new Error(detail);
   }
 }

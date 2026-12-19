@@ -315,9 +315,13 @@ app.post("/api/init-quiz", async (req, res) => {
 
       console.log("AI quiz generated successfully:", formattedData.length, "questions.");
     } catch (aiError) {
-      console.warn("AI generation failed, using fallback quiz:", aiError.message);
-      formattedData = FALLBACK_QUIZ;
-  }
+      console.error("AI quiz generation failed:", aiError.message);
+      return res.status(500).json({
+        success: false,
+        message: "AI quiz generation failed",
+        error: aiError.message,
+      });
+    }
 
   try {
     await Quiz.findOneAndUpdate(
