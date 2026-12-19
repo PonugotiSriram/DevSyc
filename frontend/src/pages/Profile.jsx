@@ -21,28 +21,27 @@ const Profile = () => {
   // Editable Bio & Links (Persisted in localStorage)
   const [isEditing, setIsEditing] = useState(false);
   const [headline, setHeadline] = useState(
-    localStorage.getItem("profile_headline") || "Full Stack Developer | Java & MERN"
+    localStorage.getItem("profile_headline") || ""
   );
   const [bio, setBio] = useState(
-    localStorage.getItem("profile_bio") || "Passionate about building collaborative tools, distributed systems, and real-time WebRTC/Socket.IO platforms."
+    localStorage.getItem("profile_bio") || ""
   );
   const [github, setGithub] = useState(
-    localStorage.getItem("profile_github") || "https://github.com"
+    localStorage.getItem("profile_github") || ""
   );
   const [linkedin, setLinkedin] = useState(
-    localStorage.getItem("profile_linkedin") || "https://linkedin.com"
+    localStorage.getItem("profile_linkedin") || ""
   );
 
   // Technical Skills
-  const defaultSkills = ["Java", "Python", "JavaScript", "React.js", "Node.js", "MongoDB", "Socket.IO", "WebRTC"];
   const [skills, setSkills] = useState(() => {
     const saved = localStorage.getItem("profile_skills");
-    if (!saved) return defaultSkills;
+    if (!saved) return [];
     try {
       const parsed = JSON.parse(saved);
-      return Array.isArray(parsed) ? parsed : defaultSkills;
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
-      return defaultSkills;
+      return [];
     }
   });
   const [newSkill, setNewSkill] = useState("");
@@ -182,8 +181,10 @@ const Profile = () => {
                 className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:ring-2 focus:ring-purple-500"
                 placeholder="Professional Headline"
               />
-            ) : (
+            ) : headline ? (
               <p className="text-indigo-300 text-sm font-medium">{headline}</p>
+            ) : (
+              <p className="text-slate-500 text-sm italic">Add a headline via Edit Profile.</p>
             )}
 
             <p className="text-slate-400 text-xs flex items-center justify-center md:justify-start gap-2">
@@ -198,8 +199,10 @@ const Profile = () => {
                 className="w-full bg-slate-800 border border-slate-700 rounded-lg p-3 text-sm text-slate-300 focus:outline-none focus:ring-2 focus:ring-purple-500"
                 placeholder="Write a short developer bio..."
               />
-            ) : (
+            ) : bio ? (
               <p className="text-slate-300 text-sm leading-relaxed pt-1">{bio}</p>
+            ) : (
+              <p className="text-slate-500 text-sm italic pt-1">Add a short bio about yourself...</p>
             )}
 
             {/* Social Links */}
@@ -221,15 +224,21 @@ const Profile = () => {
                     className="bg-slate-800 border border-slate-700 rounded px-2.5 py-1 text-slate-200"
                   />
                 </div>
-              ) : (
+              ) : github || linkedin ? (
                 <>
-                  <a href={github} target="_blank" rel="noreferrer" className="flex items-center gap-1.5 text-slate-400 hover:text-white transition-colors">
-                    <Github size={14} /> GitHub <ExternalLink size={12} />
-                  </a>
-                  <a href={linkedin} target="_blank" rel="noreferrer" className="flex items-center gap-1.5 text-slate-400 hover:text-indigo-400 transition-colors">
-                    <Linkedin size={14} /> LinkedIn <ExternalLink size={12} />
-                  </a>
+                  {github && (
+                    <a href={github} target="_blank" rel="noreferrer" className="flex items-center gap-1.5 text-slate-400 hover:text-white transition-colors">
+                      <Github size={14} /> GitHub <ExternalLink size={12} />
+                    </a>
+                  )}
+                  {linkedin && (
+                    <a href={linkedin} target="_blank" rel="noreferrer" className="flex items-center gap-1.5 text-slate-400 hover:text-indigo-400 transition-colors">
+                      <Linkedin size={14} /> LinkedIn <ExternalLink size={12} />
+                    </a>
+                  )}
                 </>
+              ) : (
+                <p className="text-slate-500 italic">No social links added yet.</p>
               )}
             </div>
           </div>
@@ -258,19 +267,25 @@ const Profile = () => {
           </div>
 
           <div className="flex flex-wrap gap-2">
-            {skills.map((skill) => (
-              <span 
-                key={skill}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 border border-slate-700 hover:border-slate-600 rounded-lg text-xs font-mono text-slate-200 transition-colors"
-              >
-                {skill}
-                {isEditing && (
-                  <button onClick={() => removeSkill(skill)} className="text-slate-400 hover:text-red-400">
-                    <X size={12} />
-                  </button>
-                )}
-              </span>
-            ))}
+            {skills.length > 0 ? (
+              skills.map((skill) => (
+                <span 
+                  key={skill}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 border border-slate-700 hover:border-slate-600 rounded-lg text-xs font-mono text-slate-200 transition-colors"
+                >
+                  {skill}
+                  {isEditing && (
+                    <button onClick={() => removeSkill(skill)} className="text-slate-400 hover:text-red-400">
+                      <X size={12} />
+                    </button>
+                  )}
+                </span>
+              ))
+            ) : (
+              <p className="text-slate-500 text-sm italic">
+                No skills added yet. Click Edit Profile to add your stack.
+              </p>
+            )}
           </div>
         </div>
 
