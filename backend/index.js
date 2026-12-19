@@ -125,9 +125,10 @@ io.on("connection", (socket) => {
 
   socket.on("signal", ({ roomCode, message, toId }) => {
     try {
-      if (toId) {
+      if (!message) return;
+      if (toId && toId !== socket.id) {
         io.to(toId).emit("signal", socket.id, message);
-      } else {
+      } else if (roomCode) {
         socket.to(roomCode).emit("signal", socket.id, message);
       }
     } catch (error) {

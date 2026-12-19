@@ -30,6 +30,7 @@ const VideoCall = () => {
   useEffect(() => {
     if (localVideoRef.current && localStream) {
       localVideoRef.current.srcObject = localStream;
+      localVideoRef.current.play().catch((err) => console.warn("Local video play warning:", err));
     }
   }, [localStream]);
 
@@ -103,6 +104,7 @@ const RemoteVideoCard = ({ userId, stream }) => {
   useEffect(() => {
     if (videoRef.current && stream) {
       videoRef.current.srcObject = stream;
+      videoRef.current.play().catch((err) => console.warn("Remote video play warning:", err));
     }
   }, [stream]);
 
