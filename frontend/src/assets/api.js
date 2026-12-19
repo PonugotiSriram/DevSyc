@@ -1,11 +1,12 @@
 ﻿import axios from "axios";
+import { BACKEND_URL } from "../config";
 
 export const executeCode = async (language, sourceCode) => {
   const lang = (language || "java").toLowerCase().trim();
   const code = sourceCode || "";
 
   try {
-    const response = await axios.post("https://devsync-backend-tbv2.onrender.com/api/execute", {
+    const response = await axios.post(`${BACKEND_URL}/api/execute`, {
       language: lang,
       sourceCode: code,
       files: [{ content: code }],
