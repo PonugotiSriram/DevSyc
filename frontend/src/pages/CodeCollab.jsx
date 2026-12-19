@@ -1,8 +1,8 @@
 import ActiveMembers from "../components/ActiveMembers";
-﻿import React, { useRef, useState, useEffect, useCallback } from "react";
+import React, { useRef, useState, useEffect, useCallback } from "react";
 import { debounce } from "lodash";
 import { Editor } from "@monaco-editor/react";
-import { ToastContainer, toast } from "react-toastify";
+import { toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 import { useNavigate } from "react-router-dom";
 import {
@@ -16,31 +16,13 @@ import {
 } from "lucide-react";
 import { io } from "socket.io-client";
 import { executeCode } from "../assets/api";
-// --- API and Socket Connections ---
-// Assuming executeCode is in this path, otherwise, it needs to be created.
-// For demonstration, a mock function is used if the import fails.
-const runCode = async () => {
-  const sourceCode = editorRef.current?.getValue().trim();
-  if (!sourceCode) {
-    toast.warn("Code editor is empty!");
-    return;
-  }
+import { BACKEND_URL } from "../config";
 
-  setOutput("Running..."); // Show loading state
-
-  try {
-    const { run: result } = await executeCode("java", sourceCode);
-    setOutput(result?.output || "No output returned.");
-  } catch (error) {
-    console.error("Code execution error:", error);
-    setOutput("Execution failed. Please try again.");
-  }
-};
-
-// const socket = io.connect("https://devsync-backend-tbv2.onrender.com/");
-const socket = io.connect("https://devsync-backend-tbv2.onrender.com/");
+const socket = io.connect(BACKEND_URL);
 // --- Main Component ---
 const CodeCollab = () => {
+  const roomCode = localStorage.getItem("roomCode");
+  const client = localStorage.getItem("userId");
   const [roomMembers, setRoomMembers] = useState([]);
   const currentUserName = localStorage.getItem("userName") || (localStorage.getItem("email") || "user").split("@")[0];
 
@@ -75,13 +57,9 @@ const CodeCollab = () => {
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [leave, setLeave] = useState(false);
 
-  const roomCode = localStorage.getItem("roomCode");
-  const client = localStorage.getItem("userId");
-
   const leaveRoom = () => {
     socket.emit("leave-room", { code: roomCode, client });
     localStorage.removeItem("roomCode");
-    localStorage.removeItem("userId");
     setLeave(true);
   };
 
@@ -127,8 +105,6 @@ const CodeCollab = () => {
       },
     ];
     setQuestions(dummyQuestions);
-
-    socket.emit("join-room", { roomCode, client });
 
     socket.on("editor", (change) => {
       if (change !== value && editorRef.current?.getValue() !== change) {
@@ -198,7 +174,6 @@ const CodeCollab = () => {
 
   return (
     <div className="bg-slate-900 text-white min-h-screen font-sans">
-      <ToastContainer theme="dark" position="top-right" />
       <div className="flex flex-col lg:flex-row gap-4 p-4 h-screen">
         {/* Left Panel: Problem Description */}
         <div className="lg:w-[35%] bg-slate-800/50 border border-slate-700 rounded-xl flex flex-col p-6 shadow-lg">
