@@ -1,12 +1,15 @@
-const mongoose = require("mongoose");
+import mongoose from "mongoose";
 
-const resultSchema = new mongoose.Schema({
-  userId: String,
-  roomCode: String,
-  score: Number,
-  totalQuestions: Number,
-  answers: Array, // Store selected answers and correctness
-});
+const resultSchema = new mongoose.Schema(
+  {
+    userId: String,
+    roomCode: String,
+    score: Number,
+    totalQuestions: Number,
+    answers: Array, // Store selected answers and correctness
+  },
+  { timestamps: true }
+);
 
 const Result = mongoose.model("Result", resultSchema);
-module.exports = Result;
+export default Result;

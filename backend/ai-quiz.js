@@ -3,11 +3,19 @@ import * as dotenv from "dotenv";
 import { jsonrepair } from "jsonrepair";
 dotenv.config();
 
-const API_KEY = process.env.ApiKey || process.env.GROQ_API_KEY || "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";
+const API_KEY = process.env.GROQ_API_KEY || process.env.ApiKey;
 
 export async function generateQuiz(subjects, difficulty) {
+  if (!API_KEY) {
+    throw new Error("Missing Groq API key (set GROQ_API_KEY or ApiKey in backend/.env)");
+  }
+
+  const normalizedSubjects = Array.isArray(subjects)
+    ? subjects.map((s) => String(s).trim()).filter(Boolean).join(", ")
+    : String(subjects || "").trim();
+
   const prompt = `You are a technical interviewer. Generate 5 multiple-choice questions for:
-Subject: ${subjects || "Java OOP"}
+Subject: ${normalizedSubjects || "Java OOP"}
 Difficulty: ${difficulty || "Medium"}
 
 Return ONLY a pure JSON array of 5 objects with no extra text or markdown:

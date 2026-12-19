@@ -1,8 +1,9 @@
 ﻿import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
+import { BACKEND_URL } from "../config";
 
-// â”€â”€ SVG Icons â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// -- SVG Icons -----------------------------------------------------------------
 const UploadIcon = () => (
   <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
     <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
@@ -15,7 +16,7 @@ const AiIcon = () => (
   </svg>
 );
 
-// â”€â”€ Validate manually-entered quiz JSON â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// -- Validate manually-entered quiz JSON ----------------------------------------
 function validateQuizData(data) {
   if (!Array.isArray(data)) throw new Error("Quiz data must be an array.");
   data.forEach((q) => {
@@ -30,7 +31,7 @@ function validateQuizData(data) {
   });
 }
 
-// â”€â”€ Main component â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// -- Main component -------------------------------------------------------------
 export function QuizUpload({ onQuizUpload, roomCode }) {
   const nav = useNavigate();
 
@@ -49,7 +50,7 @@ export function QuizUpload({ onQuizUpload, roomCode }) {
   const [genError, setGenError] = useState("");
   const [genStatus, setGenStatus] = useState("");
 
-  // â”€â”€ Manual upload handlers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // -- Manual upload handlers --------------------------------------------------
   const handleFileUpload = (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -73,7 +74,7 @@ export function QuizUpload({ onQuizUpload, roomCode }) {
       setUploadError("");
       const data = JSON.parse(jsonData);
       validateQuizData(data);
-      const res = await fetch("https://devsync-backend-tbv2.onrender.com/api/save-quiz", {
+      const res = await fetch(`${BACKEND_URL}/api/save-quiz`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ roomCode, quizData: data }),
@@ -88,7 +89,7 @@ export function QuizUpload({ onQuizUpload, roomCode }) {
     }
   };
 
-  // â”€â”€ AI generation handler â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // -- AI generation handler ---------------------------------------------------
   const handleGenerate = async () => {
     if (!subjects.trim()) { setGenError("Please enter at least one subject."); return; }
     if (!roomCode) { setGenError("No room code found. Please go back and join a room first."); return; }
@@ -96,16 +97,16 @@ export function QuizUpload({ onQuizUpload, roomCode }) {
     try {
       setIsGenerating(true);
       setGenError("");
-      setGenStatus("Generating quiz with AIâ€¦ this may take a few seconds.");
+      setGenStatus("Generating quiz with AI... this may take a few seconds.");
 
-      const res = await axios.post("https://devsync-backend-tbv2.onrender.com/api/init-quiz", {
+      const res = await axios.post(`${BACKEND_URL}/api/init-quiz`, {
         subjects: subjects.trim(),
         difficulty,
         roomCode,
       });
 
       if (res.data?.success) {
-        setGenStatus("Quiz generated successfully! Redirectingâ€¦");
+        setGenStatus("Quiz generated successfully! Redirecting...");
         localStorage.setItem("roomCode", roomCode); // persist for refresh safety
         onQuizUpload();
         setTimeout(() => nav("/test", { state: { roomCode } }), 800);
@@ -125,7 +126,7 @@ export function QuizUpload({ onQuizUpload, roomCode }) {
     }
   };
 
-  // â”€â”€ Render â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // -- Render ------------------------------------------------------------------
   return (
     <div className="w-full max-w-2xl mx-auto bg-slate-800 border border-slate-700 rounded-xl shadow-2xl p-6">
       <h2 className="text-2xl font-bold text-white text-center mb-2">Configure Quiz</h2>
@@ -154,7 +155,7 @@ export function QuizUpload({ onQuizUpload, roomCode }) {
         ))}
       </div>
 
-      {/* â”€â”€ AI Generate Tab â”€â”€ */}
+      {/* -- AI Generate Tab -- */}
       {tab === "ai" && (
         <div className="space-y-4">
           <div>
@@ -188,12 +189,12 @@ export function QuizUpload({ onQuizUpload, roomCode }) {
             disabled={isGenerating}
             className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-600 disabled:cursor-wait text-white font-bold rounded-lg transition-all"
           >
-            {isGenerating ? "Generatingâ€¦" : "Generate Quiz with AI"}
+            {isGenerating ? "Generating..." : "Generate Quiz with AI"}
           </button>
         </div>
       )}
 
-      {/* â”€â”€ Manual Upload Tab â”€â”€ */}
+      {/* -- Manual Upload Tab -- */}
       {tab === "upload" && (
         <div className="space-y-4">
           <label
@@ -212,7 +213,7 @@ export function QuizUpload({ onQuizUpload, roomCode }) {
           />
 
           <textarea
-            placeholder="Or paste your quiz JSON hereâ€¦"
+            placeholder="Or paste your quiz JSON here..."
             rows={10}
             value={jsonData}
             onChange={(e) => { setJsonData(e.target.value); setUploadError(""); }}
@@ -237,7 +238,7 @@ export function QuizUpload({ onQuizUpload, roomCode }) {
             disabled={!jsonData.trim() || isUploading}
             className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-600 disabled:cursor-not-allowed text-white font-bold rounded-lg transition-all"
           >
-            {isUploading ? "Uploadingâ€¦" : "Start Quiz with this Data"}
+            {isUploading ? "Uploading..." : "Start Quiz with this Data"}
           </button>
         </div>
       )}

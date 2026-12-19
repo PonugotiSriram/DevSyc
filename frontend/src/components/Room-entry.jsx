@@ -9,10 +9,15 @@ export function RoomEntry({ onRoomJoin }) {
 
   const mkId = () => Math.random().toString(36).substring(2, 10);
 
+  const resolveUserId = () => {
+    const existingUserId = localStorage.getItem("userId");
+    return existingUserId || mkId();
+  };
+
   const handleCreate = () => {
     if (!userName.trim()) { setError("Please enter your name."); return; }
     const code = Math.random().toString(36).substring(2, 8).toUpperCase();
-    const userId = mkId();
+    const userId = resolveUserId();
     localStorage.setItem("role", "admin");
     onRoomJoin(code, userId);
   };
@@ -20,7 +25,7 @@ export function RoomEntry({ onRoomJoin }) {
   const handleJoin = () => {
     if (!roomCode.trim()) { setError("Please enter a room code."); return; }
     if (!userName.trim()) { setError("Please enter your name."); return; }
-    const userId = mkId();
+    const userId = resolveUserId();
     onRoomJoin(roomCode.trim().toUpperCase(), userId);
   };
 

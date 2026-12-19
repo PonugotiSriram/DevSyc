@@ -8,6 +8,7 @@ import authRoutes from "./routes/authRoutes.js";
 import { rooms, users } from "./sharedState/sharedState.js";
 import roomRoutes from "./routes/roomRoutes.js";
 import Quiz from "./models/Quiz.js"; // Fixed casing to match actual file
+import Result from "./models/Result.js";
 import nodemailer from "nodemailer";
 import { generateQuiz } from "./ai-quiz.js";
 import { jsonrepair } from "jsonrepair";
@@ -113,7 +114,7 @@ io.on("connection", (socket) => {
     try {
       console.log(`Sending room history for ${roomCode} to ${userId}`);
       if (roomHistory[roomCode]) {
-        socket.emit("room-history", roomHistory[roomCode]); // âœ… Renamed
+        socket.emit("room-history", roomHistory[roomCode]); // Renamed
       } else {
         socket.emit("room-history", []);
       }
@@ -199,7 +200,7 @@ io.on("connection", (socket) => {
         delete users[client];
         socket.leave(code);
 
-        // --- ðŸ”¥ Track leave in room history ---
+        // --- Track leave in room history ---
         const now = new Date().toISOString();
         if (!roomHistory[code]) roomHistory[code] = [];
         roomHistory[code].push({
@@ -269,7 +270,7 @@ const FALLBACK_QUIZ = [
   },
   {
     question: "What is the time complexity of binary search?",
-    options: ["O(n)", "O(nÂ²)", "O(log n)", "O(1)"],
+    options: ["O(n)", "O(n²)", "O(log n)", "O(1)"],
     correctAnswer: 2,
   },
   {
@@ -291,10 +292,16 @@ app.post("/api/init-quiz", async (req, res) => {
       return res.status(400).json({ success: false, error: "roomCode is required." });
     }
 
+    const normalizedSubjects = Array.isArray(subjects)
+      ? subjects.map((s) => String(s).trim()).filter(Boolean).join(", ")
+      : typeof subjects === "string"
+        ? subjects.split(",").map((s) => s.trim()).filter(Boolean).join(", ")
+        : "";
+
     let formattedData;
 
     try {
-      const response = await generateQuiz(subjects, difficulty);
+      const response = await generateQuiz(normalizedSubjects, difficulty);
       const rawQuizData = Array.isArray(response) ? response : (response.questions || []);
 
       if (!rawQuizData.length) throw new Error("No questions returned from AI generator.");
@@ -318,9 +325,13 @@ app.post("/api/init-quiz", async (req, res) => {
       { roomCode, quizData: formattedData },
       { upsert: true, new: true }
     );
-    return res.json({ success: true, message: "Quiz initialized successfully!" });
+    return res.json({
+      success: true,
+      message: "Quiz initialized successfully!",
+      quizData: formattedData,
+    });
   } catch (dbError) {
-    console.error("âŒ DB error saving quiz:", dbError);
+    console.error("DB error saving quiz:", dbError);
     return res.status(500).json({ success: false, error: "Failed to save quiz to database." });
   }
 });
@@ -400,18 +411,35 @@ app.post("/results", async (req, res) => {
     });
 
     await newResult.save();
-    res.json({ message: "Results saved successfully!" });
+    return res.status(201).json({ success: true, result: newResult });
   } catch (error) {
-    res.status(500).json({ message: "Error saving results", error });
+    console.error("Error saving results:", error);
+    return res.status(500).json({ success: false, message: "Error saving results", error: error.message });
+  }
+});
+
+app.get("/results", async (req, res) => {
+  try {
+    const { userId, roomCode } = req.query;
+    const filter = {};
+    if (userId) filter.userId = String(userId);
+    if (roomCode) filter.roomCode = String(roomCode);
+
+    const results = await Result.find(filter).sort({ createdAt: -1, _id: -1 });
+    return res.json(results);
+  } catch (error) {
+    console.error("Error fetching results:", error);
+    return res.status(500).json({ success: false, message: "Error fetching results", error: error.message });
   }
 });
 
 // Nodemailer configuration
+// TODO: Move SMTP credentials to env vars: process.env.EMAIL_USER and process.env.EMAIL_PASS
 const transporter = nodemailer.createTransport({
   service: "gmail",
   auth: {
-    user: "theguywhoapproves@gmail.com",
-    pass: "bkpt okmx dkfh frmu",
+    user: process.env.EMAIL_USER || "theguywhoapproves@gmail.com",
+    pass: process.env.EMAIL_PASS || "bkpt okmx dkfh frmu",
   },
 });
 
@@ -445,12 +473,13 @@ app.post("/send-code", async (req, res) => {
   }
 });
 
-server.listen(5000, (err) => {
+const PORT = process.env.PORT || 5000;
+server.listen(PORT, (err) => {
   if (err) {
     console.error("Error starting server:", err);
     return;
   }
   connectDB();
-  console.log("Server is listening on port 5000!");
+  console.log(`Server is listening on port ${PORT}!`);
 });
 

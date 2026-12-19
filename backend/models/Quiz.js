@@ -11,6 +11,7 @@ const quizSchema = new Schema({
         validate: (v) => v.length >= 2,
       },
       correctAnswer: { type: Number, required: true, min: 0 },
+      explanation: { type: String, default: "" },
     },
   ],
 });

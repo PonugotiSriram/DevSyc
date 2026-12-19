@@ -3,6 +3,7 @@ import { RoomEntry } from "../components/Room-entry";
 import { QuizUpload } from "../components/Quiz-upload";
 import { QuizRenderer } from "../components/Quiz-render";
 import { useNavigate } from "react-router-dom";
+import { BACKEND_URL } from "../config";
 
 // --- SVG Icons for a polished look ---
 const UploadIcon = () => (
@@ -120,14 +121,10 @@ export default function Test() {
 
   const handleExitRoom = () => {
     localStorage.removeItem("roomCode");
-    localStorage.removeItem("userId");
-    localStorage.removeItem("role");
     setRoomCode(null);
-    setUserId(null);
-    setIsHost(false);
     setQuizData(null);
     setView("default");
-    nav("/");
+    nav("/test");
   };
 
   const generateQuiz = async () => {
@@ -138,7 +135,7 @@ export default function Test() {
       }
 
       const response = await fetch(
-        "https://devsync-backend-tbv2.onrender.com/api/init-quiz",
+        `${BACKEND_URL}/api/init-quiz`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -151,11 +148,13 @@ export default function Test() {
       );
 
       const data = await response.json();
-      if (response.ok) {
-        setQuizData(data.quizData);
+      if (response.ok && data.success !== false) {
+        if (Array.isArray(data.quizData)) {
+          setQuizData(data.quizData);
+        }
         setView("quizRender");
       } else {
-        alert(data.message || "Failed to generate quiz.");
+        alert(data.error || data.message || "Failed to generate quiz.");
       }
     } catch (err) {
       console.error("Error:", err);
@@ -211,7 +210,13 @@ export default function Test() {
           </div>
         );
       case "quizRender":
-        return <QuizRenderer roomCode={roomCode} userId={userId} />;
+        return (
+          <QuizRenderer
+            roomCode={roomCode}
+            userId={userId}
+            onExit={() => setView("default")}
+          />
+        );
       case "generateAI":
         return (
           <div className="w-full max-w-md bg-slate-800 p-6 rounded-xl shadow-2xl border border-slate-700">

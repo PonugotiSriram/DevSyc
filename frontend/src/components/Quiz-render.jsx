@@ -3,6 +3,8 @@ import { RoomEntry } from "../components/Room-entry";
 import { QuizUpload } from "../components/Quiz-upload";
 import { useNavigate, useLocation } from "react-router-dom";
 import axios from "axios";
+import { toast } from "react-toastify";
+import { BACKEND_URL } from "../config";
 
 const UploadIcon = () => (
   <svg
@@ -77,7 +79,7 @@ const ExitIcon = () => (
   </svg>
 );
 
-export function QuizRenderer({ roomCode: roomCodeProp, userId }) {
+export function QuizRenderer({ roomCode: roomCodeProp, userId, onExit }) {
   const location = useLocation();
   const roomCode =
     roomCodeProp ||
@@ -97,7 +99,7 @@ export function QuizRenderer({ roomCode: roomCodeProp, userId }) {
     async function fetchQuiz() {
       try {
         const response = await axios.post(
-          "https://devsync-backend-tbv2.onrender.com/api/get-quiz",
+          `${BACKEND_URL}/api/get-quiz`,
           { roomCode }
         );
         setQuizData(response.data.quizData);
@@ -161,7 +163,7 @@ export function QuizRenderer({ roomCode: roomCodeProp, userId }) {
 
   const saveResults = async () => {
     try {
-      await axios.post(`https://devsync-backend-tbv2.onrender.com/results`, {
+      await axios.post(`${BACKEND_URL}/results`, {
         userId,
         roomCode,
         score,
@@ -170,11 +172,16 @@ export function QuizRenderer({ roomCode: roomCodeProp, userId }) {
       });
     } catch (error) {
       console.error("Error saving results:", error);
+      toast.error("Failed to save quiz results. Please try again.");
     }
   };
 
   const handleExit = () => {
-    nav("/");
+    if (typeof onExit === "function") {
+      onExit();
+    } else {
+      nav("/test");
+    }
   };
 
   return (

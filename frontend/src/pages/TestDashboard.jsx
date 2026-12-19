@@ -1,6 +1,7 @@
 ﻿import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
+import { BACKEND_URL } from "../config";
 import DashboardCustomizeRoundedIcon from "@mui/icons-material/DashboardCustomizeRounded";
 import EmojiEventsIcon from "@mui/icons-material/EmojiEvents";
 import QuizIcon from "@mui/icons-material/Quiz";
@@ -33,9 +34,15 @@ export default function TestDashboard() {
       }
       try {
         const res = await axios.get(
-          `https://devsync-backend-tbv2.onrender.com/results?userId=${userId}&roomCode=${roomCode}`
+          `${BACKEND_URL}/results?userId=${encodeURIComponent(userId)}&roomCode=${encodeURIComponent(roomCode)}`
         );
-        setResults(res.data);
+        const latest = Array.isArray(res.data) ? res.data[0] || null : res.data || null;
+        if (!latest) {
+          setResults(null);
+          setError("No results found for this session yet. Take a quiz first.");
+        } else {
+          setResults(latest);
+        }
       } catch (err) {
         console.error("Error fetching results:", err);
         setError("Could not load results. Start a quiz session first.");
@@ -71,7 +78,7 @@ export default function TestDashboard() {
         {/* Loading */}
         {loading && (
           <div className="flex items-center justify-center py-24">
-            <p className="text-slate-400 text-lg animate-pulse">Loading resultsâ€¦</p>
+            <p className="text-slate-400 text-lg animate-pulse">Loading results...</p>
           </div>
         )}
 
