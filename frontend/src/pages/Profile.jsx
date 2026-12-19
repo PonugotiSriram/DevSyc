@@ -2,8 +2,9 @@
 import { userStore } from "../store/userStore";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
+import { BACKEND_URL } from "../config";
 import { 
-  User, Mail, Code, Terminal, Trophy, 
+  Mail, Code, Terminal, Trophy, 
   ExternalLink, LogOut, ArrowLeft, ShieldCheck, 
   Edit3, Check, Github, Linkedin, Briefcase, Plus, X
 } from "lucide-react";
@@ -13,8 +14,9 @@ const Profile = () => {
   const navigate = useNavigate();
 
   // Primary User Info
-  const initialName = user?.username || localStorage.getItem("userName") || "Ponugoti Sriram";
-  const initialEmail = user?.email || localStorage.getItem("userEmail") || "ponugotisriram9@gmail.com";
+  const savedEmail = localStorage.getItem("userEmail") || localStorage.getItem("email") || "";
+  const initialName = user?.username || localStorage.getItem("userName") || (savedEmail ? savedEmail.split("@")[0] : "Developer");
+  const initialEmail = user?.email || savedEmail;
   
   // Editable Bio & Links (Persisted in localStorage)
   const [isEditing, setIsEditing] = useState(false);
@@ -32,51 +34,66 @@ const Profile = () => {
   );
 
   // Technical Skills
+  const defaultSkills = ["Java", "Python", "JavaScript", "React.js", "Node.js", "MongoDB", "Socket.IO", "WebRTC"];
   const [skills, setSkills] = useState(() => {
     const saved = localStorage.getItem("profile_skills");
-    return saved ? JSON.parse(saved) : ["Java", "Python", "JavaScript", "React.js", "Node.js", "MongoDB", "Socket.IO", "WebRTC"];
+    if (!saved) return defaultSkills;
+    try {
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed) ? parsed : defaultSkills;
+    } catch {
+      return defaultSkills;
+    }
   });
   const [newSkill, setNewSkill] = useState("");
 
   // Quiz Stats State
   const [stats, setStats] = useState({
     quizzesCompleted: 0,
-    avgScore: "N/A",
-    recentRooms: []
+    avgScore: "—",
   });
 
-  const activeRoom = localStorage.getItem("roomCode") || "WRENEQ";
-  const userRole = localStorage.getItem("isHost") === "true" ? "Room Host" : "Developer";
+  const activeRoom = localStorage.getItem("roomCode") || "None";
+  const userRole =
+    user?.role === "admin" || localStorage.getItem("role") === "admin"
+      ? "Room Host"
+      : "Developer";
 
   // Load Quiz Results from Backend
   useEffect(() => {
     const fetchResults = async () => {
+      const uid = user?.uid || localStorage.getItem("userId") || user?.username;
+      if (!uid) {
+        setStats({ quizzesCompleted: 0, avgScore: "—" });
+        return;
+      }
+
       try {
-        const uid = user?.uid || localStorage.getItem("userId") || user?.username;
-        const res = await axios.get("https://devsync-backend-tbv2.onrender.com/results");
-        if (res.data && Array.isArray(res.data)) {
-          const userResults = res.data.filter(r => !uid || r.userId === uid || r.roomCode === activeRoom);
+        const res = await axios.get(`${BACKEND_URL}/results`, {
+          params: { userId: uid },
+        });
+        if (Array.isArray(res.data)) {
+          const userResults = res.data.filter((r) => r.userId === uid);
           if (userResults.length > 0) {
             const total = userResults.reduce((acc, curr) => acc + (curr.score || 0), 0);
             const totalQ = userResults.reduce((acc, curr) => acc + (curr.totalQuestions || 1), 0);
             setStats({
               quizzesCompleted: userResults.length,
               avgScore: `${Math.round((total / totalQ) * 100)}%`,
-              recentRooms: [...new Set(userResults.map(r => r.roomCode))].slice(0, 3)
             });
+          } else {
+            setStats({ quizzesCompleted: 0, avgScore: "—" });
           }
         }
       } catch (_) {
-        // Fallback display if /results GET is not configured
         setStats({
-          quizzesCompleted: 1,
-          avgScore: "80%",
-          recentRooms: [activeRoom]
+          quizzesCompleted: 0,
+          avgScore: "—",
         });
       }
     };
     fetchResults();
-  }, [user, activeRoom]);
+  }, [user]);
 
   // Save updates
   const handleSaveProfile = () => {
@@ -107,6 +124,7 @@ const Profile = () => {
   const handleLogout = () => {
     localStorage.clear();
     if (setUser) setUser(null);
+    window.dispatchEvent(new Event("storage"));
     navigate("/login");
   };
 
