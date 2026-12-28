@@ -40,6 +40,84 @@ const connectDB = async () => {
 let timeOnline = {};
 let connections = {};
 let roomHistory = {};
+let boardRecords = {};
+
+const BOARD_RECORD_TYPE_ORDER = {
+  document: 0,
+  page: 1,
+  asset: 2,
+  shape: 3,
+  binding: 4,
+};
+const ALLOWED_BOARD_RECORD_TYPES = new Set(
+  Object.keys(BOARD_RECORD_TYPE_ORDER)
+);
+const MAX_BOARD_RECORDS_PER_ROOM = 5000;
+
+const isValidBoardRecord = (record) =>
+  Boolean(
+    record &&
+      typeof record === "object" &&
+      !Array.isArray(record) &&
+      typeof record.id === "string" &&
+      record.id.length > 0 &&
+      ALLOWED_BOARD_RECORD_TYPES.has(record.typeName)
+  );
+
+const sortBoardRecords = (records) =>
+  [...records].sort(
+    (a, b) =>
+      (BOARD_RECORD_TYPE_ORDER[a?.typeName] ?? 99) -
+      (BOARD_RECORD_TYPE_ORDER[b?.typeName] ?? 99)
+  );
+
+const applyBoardChanges = (roomCode, changes) => {
+  if (!changes || typeof changes !== "object") return null;
+
+  if (!boardRecords[roomCode]) {
+    boardRecords[roomCode] = {};
+  }
+  const roomState = boardRecords[roomCode];
+
+  const added = Array.isArray(changes.added)
+    ? changes.added.filter(isValidBoardRecord)
+    : [];
+  const updated = Array.isArray(changes.updated)
+    ? changes.updated.filter(isValidBoardRecord)
+    : [];
+  const removed = Array.isArray(changes.removed)
+    ? changes.removed.filter((id) => typeof id === "string" && id.length > 0)
+    : [];
+
+  if (!added.length && !updated.length && !removed.length) {
+    return null;
+  }
+
+  for (const id of removed) {
+    delete roomState[id];
+  }
+
+  for (const record of added) {
+    if (
+      record.id in roomState ||
+      Object.keys(roomState).length < MAX_BOARD_RECORDS_PER_ROOM
+    ) {
+      roomState[record.id] = record;
+    }
+  }
+
+  for (const record of updated) {
+    if (
+      record.id in roomState ||
+      Object.keys(roomState).length < MAX_BOARD_RECORDS_PER_ROOM
+    ) {
+      roomState[record.id] = record;
+    }
+  }
+
+  return { added, updated, removed };
+};
+
 //Routes
 //Routes
 app.use("/api/execute", executeRoutes);
@@ -50,9 +128,10 @@ app.use("/", roomRoutes);
 io.on("connection", (socket) => {
   console.log("Client connected with id:", socket.id);
 
-  socket.on("join-room", async ({ roomCode, userId }) => {
+  socket.on("join-room", async ({ roomCode, userId } = {}) => {
     console.log("Hello");
     try {
+      if (!roomCode) return;
       socket.userId = userId;
       socket.join(roomCode);
       socket.roomCode = roomCode;
@@ -152,6 +231,70 @@ io.on("connection", (socket) => {
       socket.to(code).emit("editor", change);
     } catch (error) {
       console.error("Error in editor:", error);
+    }
+  });
+
+  socket.on("board:request-state", ({ roomCode } = {}) => {
+    try {
+      const cleanRoom = typeof roomCode === "string" ? roomCode.trim() : "";
+      if (!cleanRoom) return;
+      if (!socket.rooms.has(cleanRoom)) {
+        socket.join(cleanRoom);
+        socket.roomCode = cleanRoom;
+      }
+      const initialized = Object.prototype.hasOwnProperty.call(
+        boardRecords,
+        cleanRoom
+      );
+      const records = sortBoardRecords(
+        Object.values(boardRecords[cleanRoom] || {})
+      );
+      socket.emit("board:state", {
+        roomCode: cleanRoom,
+        records,
+        initialized,
+      });
+    } catch (error) {
+      console.error("Error in board:request-state:", error);
+    }
+  });
+
+  socket.on("board:update", ({ roomCode, changes } = {}) => {
+    try {
+      const cleanRoom = typeof roomCode === "string" ? roomCode.trim() : "";
+      if (!cleanRoom) return;
+      const sanitized = applyBoardChanges(cleanRoom, changes);
+      if (!sanitized) return;
+      socket.to(cleanRoom).emit("board:update", {
+        roomCode: cleanRoom,
+        changes: sanitized,
+        senderId: socket.id,
+      });
+    } catch (error) {
+      console.error("Error in board:update:", error);
+    }
+  });
+
+  socket.on("board:clear", ({ roomCode } = {}) => {
+    try {
+      const cleanRoom = typeof roomCode === "string" ? roomCode.trim() : "";
+      if (!cleanRoom) return;
+      const roomState = boardRecords[cleanRoom];
+      if (roomState) {
+        for (const [id, record] of Object.entries(roomState)) {
+          if (record?.typeName === "shape" || record?.typeName === "binding") {
+            delete roomState[id];
+          }
+        }
+      } else {
+        boardRecords[cleanRoom] = {};
+      }
+      socket.to(cleanRoom).emit("board:clear", {
+        roomCode: cleanRoom,
+        senderId: socket.id,
+      });
+    } catch (error) {
+      console.error("Error in board:clear:", error);
     }
   });
 
