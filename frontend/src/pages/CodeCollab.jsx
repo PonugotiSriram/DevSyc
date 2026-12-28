@@ -13,6 +13,7 @@ import {
   Terminal,
   BookOpen,
   Code,
+  Users,
 } from "lucide-react";
 import { io } from "socket.io-client";
 import { executeCode } from "../assets/api";
@@ -31,25 +32,52 @@ const CodeCollab = () => {
   const roomCode = localStorage.getItem("roomCode");
   const client = localStorage.getItem("userId");
   const [roomMembers, setRoomMembers] = useState([]);
+  const [showMembers, setShowMembers] = useState(false);
+  const membersPopoverRef = useRef(null);
   const currentUserName = localStorage.getItem("userName") || (localStorage.getItem("email") || "user").split("@")[0];
 
   useEffect(() => {
+    const handleOutsideClick = (event) => {
+      if (
+        membersPopoverRef.current &&
+        !membersPopoverRef.current.contains(event.target)
+      ) {
+        setShowMembers(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutsideClick);
+    return () => document.removeEventListener("mousedown", handleOutsideClick);
+  }, []);
+
+  useEffect(() => {
     if (roomCode && socket) {
-      socket.emit("join-room", { roomCode, userId: currentUserName, userName: currentUserName });
-      
+      const normalizedRoom = roomCode.trim().toUpperCase();
+      const join = () => {
+        socket.emit("join-room", {
+          roomCode: normalizedRoom,
+          userId: currentUserName,
+          userName: currentUserName,
+        });
+      };
+
       const handleMembers = (list) => {
         if (Array.isArray(list) && list.length > 0) {
-          setRoomMembers(list);
+          setRoomMembers(Array.from(new Set(list.filter(Boolean))));
         } else {
           setRoomMembers([currentUserName]);
         }
       };
 
       socket.on("active-room-members", handleMembers);
+      socket.on("connect", join);
       setRoomMembers([currentUserName]);
+      if (socket.connected) {
+        join();
+      }
 
       return () => {
         socket.off("active-room-members", handleMembers);
+        socket.off("connect", join);
       };
     }
   }, [roomCode, currentUserName]);
@@ -306,14 +334,38 @@ const CodeCollab = () => {
                 <RotateCcw size={16} />
               </button>
             </div>
-            <button
-              onClick={runCode}
-              disabled={isLoading}
-              className="px-5 py-2 bg-gradient-to-r from-green-500 to-emerald-600 text-white rounded-lg hover:from-green-600 hover:to-emerald-700 transition-all flex items-center gap-2 font-semibold text-sm disabled:from-slate-600 disabled:to-slate-700 disabled:cursor-wait transform hover:scale-105"
-            >
-              <Play size={16} />
-              {isLoading ? "Running..." : "Run Code"}
-            </button>
+            <div className="flex items-center gap-3">
+              <div className="relative" ref={membersPopoverRef}>
+                <button
+                  type="button"
+                  onClick={() => setShowMembers((prev) => !prev)}
+                  className="flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-700/80 hover:bg-slate-700 border border-slate-600 text-xs font-medium text-emerald-400 transition-colors"
+                  title="View active room members"
+                >
+                  <Users size={14} />
+                  <span>
+                    {Array.from(new Set(roomMembers.filter(Boolean))).length || 1}{" "}
+                    Online
+                  </span>
+                </button>
+                {showMembers && (
+                  <div className="absolute right-0 top-full mt-2 z-50 w-72">
+                    <ActiveMembers
+                      members={roomMembers}
+                      currentUser={currentUserName}
+                    />
+                  </div>
+                )}
+              </div>
+              <button
+                onClick={runCode}
+                disabled={isLoading}
+                className="px-5 py-2 bg-gradient-to-r from-green-500 to-emerald-600 text-white rounded-lg hover:from-green-600 hover:to-emerald-700 transition-all flex items-center gap-2 font-semibold text-sm disabled:from-slate-600 disabled:to-slate-700 disabled:cursor-wait transform hover:scale-105"
+              >
+                <Play size={16} />
+                {isLoading ? "Running..." : "Run Code"}
+              </button>
+            </div>
           </div>
 
           <div className="flex-grow bg-slate-800 rounded-xl overflow-hidden border border-slate-700 shadow-inner">

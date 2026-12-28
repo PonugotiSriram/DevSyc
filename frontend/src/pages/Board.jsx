@@ -22,7 +22,8 @@ const sortRecords = (records) =>
   );
 
 const getCurrentRoomCode = () =>
-  (localStorage.getItem("roomCode") || "GLOBAL").trim() || "GLOBAL";
+  (localStorage.getItem("roomCode") || "GLOBAL").trim().toUpperCase() ||
+  "GLOBAL";
 
 const getCurrentUserId = () =>
   (
@@ -71,6 +72,7 @@ const applyRemoteChanges = (editor, changes) => {
 const Board = () => {
   const [roomCode, setRoomCode] = useState(getCurrentRoomCode);
   const [isConnected, setIsConnected] = useState(false);
+  const [onlineCount, setOnlineCount] = useState(0);
   const [editorReady, setEditorReady] = useState(false);
   const editorRef = useRef(null);
   const socketRef = useRef(null);
@@ -107,6 +109,19 @@ const Board = () => {
 
     const handleDisconnect = () => {
       setIsConnected(false);
+      setOnlineCount(0);
+    };
+
+    const handleRoomUsers = (count) => {
+      if (typeof count === "number" && Number.isFinite(count)) {
+        setOnlineCount(count);
+      }
+    };
+
+    const handleActiveMembers = (members) => {
+      if (Array.isArray(members)) {
+        setOnlineCount(new Set(members.filter(Boolean)).size);
+      }
     };
 
     const handleBoardState = ({
@@ -189,6 +204,8 @@ const Board = () => {
 
     socket.on("connect", joinAndRequestState);
     socket.on("disconnect", handleDisconnect);
+    socket.on("room-users", handleRoomUsers);
+    socket.on("active-room-members", handleActiveMembers);
     socket.on("board:state", handleBoardState);
     socket.on("board:update", handleBoardUpdate);
     socket.on("board:clear", handleBoardClear);
@@ -200,12 +217,15 @@ const Board = () => {
     return () => {
       socket.off("connect", joinAndRequestState);
       socket.off("disconnect", handleDisconnect);
+      socket.off("room-users", handleRoomUsers);
+      socket.off("active-room-members", handleActiveMembers);
       socket.off("board:state", handleBoardState);
       socket.off("board:update", handleBoardUpdate);
       socket.off("board:clear", handleBoardClear);
       socket.disconnect();
       socketRef.current = null;
       setIsConnected(false);
+      setOnlineCount(0);
     };
   }, [roomCode]);
 
@@ -339,6 +359,10 @@ const Board = () => {
           title={isConnected ? "Synced" : "Connecting..."}
         />
         <span className="font-mono text-slate-300">Room: {roomCode}</span>
+        <span className="text-slate-600">|</span>
+        <span className="text-emerald-400 font-medium">
+          {onlineCount} Online
+        </span>
         <span className="text-slate-600">|</span>
         <button
           type="button"

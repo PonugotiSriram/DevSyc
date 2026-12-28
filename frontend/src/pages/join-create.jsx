@@ -268,10 +268,10 @@ const JoinCreate = () => {
                 <p className="text-slate-400 text-sm">Ping</p>
                 <p className="text-lg font-mono text-green-400">{ping}</p>
               </div>
-              {/* <div>
+              <div>
                 <p className="text-slate-400 text-sm">Users</p>
                 <p className="text-lg font-mono text-green-400">{userCount}</p>
-              </div> */}
+              </div>
             </div>
           </div>
 

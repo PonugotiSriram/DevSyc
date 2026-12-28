@@ -125,54 +125,145 @@ app.use("/blog", blogRouter);
 app.use("/", authRoutes);
 app.use("/", roomRoutes);
 
+const normalizeRoomCode = (value) =>
+  typeof value === "string" ? value.trim().toUpperCase() : "";
+
+const emitRoomPresence = (roomCode) => {
+  const members = rooms[roomCode] || [];
+  io.to(roomCode).emit("room-users", members.length);
+  io.to(roomCode).emit("active-room-members", members);
+};
+
+const hasOtherActiveSocketInRoom = (roomCode, userId, excludeSocketId) => {
+  if (!userId) return false;
+  const socketIds = connections[roomCode] || [];
+  for (const id of socketIds) {
+    if (id === excludeSocketId) continue;
+    const otherSocket = io.sockets.sockets.get(id);
+    if (
+      otherSocket &&
+      (otherSocket.data?.userId === userId || otherSocket.userId === userId)
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const removeSocketFromRoom = (
+  socket,
+  roomCode,
+  explicitUserId,
+  { emitUserLeft = false } = {}
+) => {
+  const cleanRoom = normalizeRoomCode(roomCode);
+  if (!cleanRoom) return;
+
+  const leavingUserId = String(
+    explicitUserId || socket.data?.userId || socket.userId || ""
+  ).trim();
+
+  if (Array.isArray(connections[cleanRoom])) {
+    connections[cleanRoom] = connections[cleanRoom].filter(
+      (id) => id !== socket.id
+    );
+  }
+
+  socket.leave(cleanRoom);
+
+  const stillConnected = hasOtherActiveSocketInRoom(
+    cleanRoom,
+    leavingUserId,
+    socket.id
+  );
+
+  if (leavingUserId && !stillConnected) {
+    if (Array.isArray(rooms[cleanRoom])) {
+      rooms[cleanRoom] = rooms[cleanRoom].filter((id) => id !== leavingUserId);
+    }
+    if (users[leavingUserId] === cleanRoom) {
+      delete users[leavingUserId];
+    }
+
+    const now = new Date().toISOString();
+    if (!roomHistory[cleanRoom]) roomHistory[cleanRoom] = [];
+    roomHistory[cleanRoom].push({
+      userId: leavingUserId,
+      action: "leave",
+      time: now,
+      roomCode: cleanRoom,
+    });
+    io.to(cleanRoom).emit("room-history", roomHistory[cleanRoom]);
+  }
+
+  if (emitUserLeft) {
+    io.to(cleanRoom).emit("user-left", socket.id);
+  }
+
+  emitRoomPresence(cleanRoom);
+
+  if (socket.data?.roomCode === cleanRoom) {
+    socket.data.roomCode = null;
+  }
+  if (socket.roomCode === cleanRoom) {
+    socket.roomCode = null;
+  }
+};
+
 io.on("connection", (socket) => {
   console.log("Client connected with id:", socket.id);
 
-  socket.on("join-room", async ({ roomCode, userId } = {}) => {
-    console.log("Hello");
+  socket.on("join-room", async ({ roomCode, userId, userName } = {}) => {
     try {
-      if (!roomCode) return;
-      socket.userId = userId;
-      socket.join(roomCode);
-      socket.roomCode = roomCode;
+      const cleanRoom = normalizeRoomCode(roomCode);
+      if (!cleanRoom) return;
 
-      console.log("Join-room payload:", roomCode, userId);
+      const cleanUserId = String(userId || userName || socket.id).trim();
+      socket.data.roomCode = cleanRoom;
+      socket.data.userId = cleanUserId;
+      socket.userId = cleanUserId;
+      socket.roomCode = cleanRoom;
+      socket.join(cleanRoom);
 
-      if (!rooms[roomCode]) rooms[roomCode] = [];
-      if (!rooms[roomCode].includes(userId)) rooms[roomCode].push(userId);
-      users[userId] = roomCode;
+      console.log("Join-room payload:", cleanRoom, cleanUserId);
 
-      if (!connections[roomCode]) connections[roomCode] = [];
-      if (!connections[roomCode].includes(socket.id)) {
-        connections[roomCode].push(socket.id);
+      if (!rooms[cleanRoom]) rooms[cleanRoom] = [];
+      if (!rooms[cleanRoom].includes(cleanUserId)) {
+        rooms[cleanRoom].push(cleanUserId);
+      }
+      users[cleanUserId] = cleanRoom;
+
+      if (!connections[cleanRoom]) connections[cleanRoom] = [];
+      if (!connections[cleanRoom].includes(socket.id)) {
+        connections[cleanRoom].push(socket.id);
       }
 
       timeOnline[socket.id] = new Date();
 
-      if (!roomHistory[roomCode]) {
-        roomHistory[roomCode] = [];
+      if (!roomHistory[cleanRoom]) {
+        roomHistory[cleanRoom] = [];
       }
-      const lastEvent = roomHistory[roomCode].slice(-1)[0];
+      const lastEvent = roomHistory[cleanRoom].slice(-1)[0];
       if (
         !lastEvent ||
-        lastEvent.userId !== userId ||
+        lastEvent.userId !== cleanUserId ||
         lastEvent.action !== "join"
       ) {
-        roomHistory[roomCode].push({
-          userId,
-          roomCode, 
+        roomHistory[cleanRoom].push({
+          userId: cleanUserId,
+          roomCode: cleanRoom,
           action: "join",
           time: new Date().toISOString(),
         });
       }
-      console.log(1);
-      io.to(roomCode).emit("user-joined", socket.id, connections[roomCode]);
-      io.to(roomCode).emit("room-history", roomHistory[roomCode]);
-      io.to(roomCode).emit("room-users", rooms[roomCode].length);
 
-      console.log(`User ${userId} joined room ${roomCode}`);
+      io.to(cleanRoom).emit("user-joined", socket.id, connections[cleanRoom]);
+      io.to(cleanRoom).emit("room-history", roomHistory[cleanRoom]);
+      emitRoomPresence(cleanRoom);
+
+      console.log(`User ${cleanUserId} joined room ${cleanRoom}`);
       try {
-        const foundChat = await chatHistory.findOne({ roomId: roomCode });
+        const foundChat = await chatHistory.findOne({ roomId: cleanRoom });
         if (foundChat && foundChat.chats) {
           const historyPayload = foundChat.chats.map((c) => ({
             message: c.content,
@@ -330,35 +421,27 @@ io.on("connection", (socket) => {
 });
 
   socket.on("room-users", (roomCode) => {
-    const count = rooms[roomCode]?.length || 0;
-    io.to(roomCode).emit("room-users", count);
+    const cleanRoom = normalizeRoomCode(roomCode);
+    if (!cleanRoom) return;
+    emitRoomPresence(cleanRoom);
   });
 
   socket.on("ping-check", (cb) => {
     cb(); // Immediately call the callback
   });
-  socket.on("leave-room", ({ code, client }) => {
+  socket.on("leave-room", (payload = {}) => {
     try {
-      if (rooms[code]) {
-        rooms[code] = rooms[code].filter((id) => id !== client);
-        delete users[client];
-        socket.leave(code);
+      const cleanRoom = normalizeRoomCode(
+        payload.roomCode || payload.code || socket.data?.roomCode
+      );
+      if (!cleanRoom) return;
+      const leavingUserId =
+        payload.userId || payload.client || socket.data?.userId;
 
-        // --- Track leave in room history ---
-        const now = new Date().toISOString();
-        if (!roomHistory[code]) roomHistory[code] = [];
-        roomHistory[code].push({
-          userId: client,
-          action: "leave",
-          time: now,
-          roomCode: code,
-        });
-        io.to(code).emit("room-users", rooms[code]?.length || 0);
-
-        io.to(code).emit("room-history", roomHistory[code]);
-
-        console.log(`User ${client} left room ${code}`);
-      }
+      removeSocketFromRoom(socket, cleanRoom, leavingUserId, {
+        emitUserLeft: true,
+      });
+      console.log(`User ${leavingUserId} left room ${cleanRoom}`);
     } catch (error) {
       console.error("Error in leave-room:", error);
     }
@@ -367,31 +450,24 @@ io.on("connection", (socket) => {
   socket.on("disconnect", () => {
     console.log("Client disconnected:", socket.id);
     try {
+      const joinedRooms = new Set();
       for (const room in connections) {
         if (connections[room].includes(socket.id)) {
-          connections[room] = connections[room].filter(
-            (id) => id !== socket.id
-          );
-          io.to(room).emit("room-users", connections[room]?.length || 0);
-
-          io.to(room).emit("user-left", socket.id);
-          console.log(`Notified room ${room} about user ${socket.id} leaving`);
-
-          const userId = Object.keys(users).find((id) => users[id] === room);
-          if (userId) {
-            const now = new Date().toISOString();
-            if (!roomHistory[room]) roomHistory[room] = [];
-            roomHistory[room].push({
-              userId,
-              action: "leave",
-              time: now,
-            });
-
-            io.to(room).emit("room-history", roomHistory[room]);
-
-            delete users[userId];
-          }
+          joinedRooms.add(normalizeRoomCode(room));
         }
+      }
+      if (socket.data?.roomCode) {
+        joinedRooms.add(normalizeRoomCode(socket.data.roomCode));
+      }
+
+      for (const room of joinedRooms) {
+        if (!room) continue;
+        removeSocketFromRoom(socket, room, socket.data?.userId, {
+          emitUserLeft: true,
+        });
+        console.log(
+          `Notified room ${room} about user ${socket.data?.userId || socket.id} disconnecting`
+        );
       }
       delete timeOnline[socket.id];
     } catch (error) {
@@ -428,9 +504,6 @@ const FALLBACK_QUIZ = [
     correctAnswer: 1,
   },
 ];
-
-const normalizeRoomCode = (value) =>
-  typeof value === "string" ? value.trim().toUpperCase() : "";
 
 const formatAiQuizQuestions = (rawQuizData) => {
   if (!Array.isArray(rawQuizData)) return [];
