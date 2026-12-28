@@ -81,10 +81,14 @@ const ExitIcon = () => (
 
 export function QuizRenderer({ roomCode: roomCodeProp, userId, onExit }) {
   const location = useLocation();
-  const roomCode =
+  const roomCode = String(
     roomCodeProp ||
-    location.state?.roomCode ||
-    localStorage.getItem("roomCode");
+      location.state?.roomCode ||
+      localStorage.getItem("roomCode") ||
+      ""
+  )
+    .trim()
+    .toUpperCase();
   const [quizData, setQuizData] = useState([]);
   const [loading, setLoading] = useState(true);
   const [currentQuestion, setCurrentQuestion] = useState(0);
@@ -95,17 +99,30 @@ export function QuizRenderer({ roomCode: roomCodeProp, userId, onExit }) {
   const [answers, setAnswers] = useState([]);
   const nav = useNavigate();
 
+  const handleExit = () => {
+    if (typeof onExit === "function") {
+      onExit();
+    } else {
+      nav("/test");
+    }
+  };
+
   useEffect(() => {
+    if (!roomCode) {
+      setLoading(false);
+      return;
+    }
     async function fetchQuiz() {
       try {
-        const response = await axios.post(
-          `${BACKEND_URL}/api/get-quiz`,
-          { roomCode }
+        const response = await axios.post(`${BACKEND_URL}/api/get-quiz`, {
+          roomCode,
+        });
+        setQuizData(
+          Array.isArray(response.data?.quizData) ? response.data.quizData : []
         );
-        setQuizData(response.data.quizData);
-        setLoading(false);
       } catch (error) {
         console.error("Error fetching quiz:", error);
+      } finally {
         setLoading(false);
       }
     }
@@ -122,8 +139,20 @@ export function QuizRenderer({ roomCode: roomCodeProp, userId, onExit }) {
 
   if (!quizData || quizData.length === 0) {
     return (
-      <div className="text-center text-red-400">
-        Failed to load quiz or quiz is empty.
+      <div className="bg-slate-800 border border-slate-700 rounded-xl p-8 text-center shadow-lg max-w-md mx-auto">
+        <p className="text-red-400 text-lg font-semibold mb-2">
+          Failed to load quiz or quiz is empty.
+        </p>
+        <p className="text-slate-400 text-sm mb-6">
+          Ask the host to upload or generate a quiz for room{" "}
+          <span className="font-mono text-slate-200">{roomCode || "—"}</span>.
+        </p>
+        <button
+          onClick={handleExit}
+          className="px-6 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg transition-all"
+        >
+          Back to Lobby
+        </button>
       </div>
     );
   }
@@ -173,14 +202,6 @@ export function QuizRenderer({ roomCode: roomCodeProp, userId, onExit }) {
     } catch (error) {
       console.error("Error saving results:", error);
       toast.error("Failed to save quiz results. Please try again.");
-    }
-  };
-
-  const handleExit = () => {
-    if (typeof onExit === "function") {
-      onExit();
-    } else {
-      nav("/test");
     }
   };
 
@@ -255,6 +276,17 @@ export function QuizRenderer({ roomCode: roomCodeProp, userId, onExit }) {
               );
             })}
           </div>
+
+          {submitted && question.explanation && (
+            <div className="mt-5 p-4 rounded-lg bg-slate-900/70 border border-indigo-500/40">
+              <p className="text-xs font-semibold uppercase tracking-wide text-indigo-400 mb-1">
+                Explanation
+              </p>
+              <p className="text-sm text-slate-200 leading-relaxed">
+                {question.explanation}
+              </p>
+            </div>
+          )}
 
           <div className="mt-8 flex justify-end">
             {!submitted ? (

@@ -3,11 +3,13 @@ import * as dotenv from "dotenv";
 import { jsonrepair } from "jsonrepair";
 dotenv.config();
 
-const API_KEY = process.env.GROQ_API_KEY || process.env.ApiKey;
-const GROQ_MODEL = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
-
 export async function generateQuiz(subjects, difficulty) {
-  if (!API_KEY) {
+  const apiKey = (process.env.GROQ_API_KEY || process.env.ApiKey || "").trim();
+  const groqModel = (
+    process.env.GROQ_MODEL || "llama-3.3-70b-versatile"
+  ).trim();
+
+  if (!apiKey) {
     throw new Error("Missing Groq API key (set GROQ_API_KEY or ApiKey in backend/.env)");
   }
 
@@ -33,13 +35,13 @@ Return ONLY a pure JSON array of 5 objects with no extra text or markdown:
     const res = await axios.post(
       "https://api.groq.com/openai/v1/chat/completions",
       {
-        model: GROQ_MODEL,
+        model: groqModel,
         messages: [{ role: "user", content: prompt }],
         temperature: 0.3,
       },
       {
         headers: {
-          Authorization: `Bearer ${API_KEY}`,
+          Authorization: `Bearer ${apiKey}`,
           "Content-Type": "application/json",
         },
         timeout: 15000,
@@ -56,7 +58,7 @@ Return ONLY a pure JSON array of 5 objects with no extra text or markdown:
   } catch (err) {
     const apiError = err.response?.data || err.message;
     console.error("Groq API Error:", {
-      model: GROQ_MODEL,
+      model: groqModel,
       status: err.response?.status,
       error: apiError,
     });

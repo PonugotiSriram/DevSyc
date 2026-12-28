@@ -33,8 +33,9 @@ function validateQuizData(data) {
 }
 
 // -- Main component -------------------------------------------------------------
-export function QuizUpload({ onQuizUpload, roomCode }) {
+export function QuizUpload({ onQuizUpload, roomCode: roomCodeProp }) {
   const nav = useNavigate();
+  const roomCode = String(roomCodeProp || "").trim().toUpperCase();
 
   // tabs: "upload" | "ai"
   const [tab, setTab] = useState("ai");
@@ -92,6 +93,7 @@ export function QuizUpload({ onQuizUpload, roomCode }) {
 
   // -- AI generation handler ---------------------------------------------------
   const handleGenerate = async () => {
+    if (isGenerating) return;
     if (!subjects.trim()) { setGenError("Please enter at least one subject."); return; }
     if (!roomCode) { setGenError("No room code found. Please go back and join a room first."); return; }
 
@@ -107,10 +109,22 @@ export function QuizUpload({ onQuizUpload, roomCode }) {
       });
 
       if (res.data?.success) {
-        setGenStatus("Quiz generated successfully! Redirecting...");
+        if (res.data.usedFallback) {
+          toast.warn(
+            res.data.message || "AI unavailable — loaded fallback quiz questions."
+          );
+        }
+        setGenStatus(
+          res.data.usedFallback
+            ? "Loaded fallback quiz questions."
+            : "Quiz generated successfully!"
+        );
         localStorage.setItem("roomCode", roomCode); // persist for refresh safety
-        onQuizUpload();
-        setTimeout(() => nav("/test", { state: { roomCode } }), 800);
+        if (typeof onQuizUpload === "function") {
+          onQuizUpload(res.data.quizData);
+        } else {
+          nav("/test", { state: { roomCode } });
+        }
       } else {
         const msg =
           res.data?.error ||

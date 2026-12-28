@@ -1,7 +1,9 @@
 import React, { useState } from "react";
 
 export function RoomEntry({ onRoomJoin }) {
-  const existingCode = localStorage.getItem("roomCode") || "";
+  const existingCode = (localStorage.getItem("roomCode") || "")
+    .trim()
+    .toUpperCase();
   const [tab, setTab] = useState(existingCode ? "join" : "create"); // "join" | "create"
   const [roomCode, setRoomCode] = useState(existingCode);
   const [userName, setUserName] = useState(localStorage.getItem("userId") || "");
@@ -10,7 +12,9 @@ export function RoomEntry({ onRoomJoin }) {
   const mkId = () => Math.random().toString(36).substring(2, 10);
 
   const resolveUserId = () => {
-    const existingUserId = localStorage.getItem("userId");
+    const typedName = userName.trim();
+    if (typedName) return typedName;
+    const existingUserId = (localStorage.getItem("userId") || "").trim();
     return existingUserId || mkId();
   };
 
@@ -23,10 +27,12 @@ export function RoomEntry({ onRoomJoin }) {
   };
 
   const handleJoin = () => {
-    if (!roomCode.trim()) { setError("Please enter a room code."); return; }
+    const normalizedCode = roomCode.trim().toUpperCase();
+    if (!normalizedCode) { setError("Please enter a room code."); return; }
     if (!userName.trim()) { setError("Please enter your name."); return; }
     const userId = resolveUserId();
-    onRoomJoin(roomCode.trim().toUpperCase(), userId);
+    localStorage.setItem("role", "participant");
+    onRoomJoin(normalizedCode, userId);
   };
 
   return (

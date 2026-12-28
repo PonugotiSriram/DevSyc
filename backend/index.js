@@ -429,43 +429,104 @@ const FALLBACK_QUIZ = [
   },
 ];
 
+const normalizeRoomCode = (value) =>
+  typeof value === "string" ? value.trim().toUpperCase() : "";
+
+const formatAiQuizQuestions = (rawQuizData) => {
+  if (!Array.isArray(rawQuizData)) return [];
+
+  return rawQuizData
+    .map((q) => {
+      if (!q || typeof q !== "object") return null;
+      const questionText =
+        typeof q.question === "string" ? q.question.trim() : "";
+      const options = Array.isArray(q.options)
+        ? q.options.map((opt) => String(opt).trim()).filter(Boolean)
+        : [];
+      if (!questionText || options.length < 2) return null;
+
+      let correctAnswer = -1;
+      if (
+        typeof q.correctOption === "number" &&
+        Number.isInteger(q.correctOption) &&
+        q.correctOption >= 0 &&
+        q.correctOption < options.length
+      ) {
+        correctAnswer = q.correctOption;
+      } else if (
+        typeof q.correctAnswer === "number" &&
+        Number.isInteger(q.correctAnswer) &&
+        q.correctAnswer >= 0 &&
+        q.correctAnswer < options.length
+      ) {
+        correctAnswer = q.correctAnswer;
+      } else if (q.correctOption !== undefined && q.correctOption !== null) {
+        const target = String(q.correctOption).trim();
+        correctAnswer = options.indexOf(target);
+        if (correctAnswer < 0) {
+          correctAnswer = options.findIndex(
+            (opt) => opt.toLowerCase() === target.toLowerCase()
+          );
+        }
+      }
+
+      if (correctAnswer < 0 || correctAnswer >= options.length) {
+        correctAnswer = 0;
+      }
+
+      return {
+        question: questionText,
+        options,
+        correctAnswer,
+        explanation: typeof q.explanation === "string" ? q.explanation.trim() : "",
+      };
+    })
+    .filter(Boolean);
+};
+
 app.post("/api/init-quiz", async (req, res) => {
-    const { subjects, difficulty, roomCode } = req.body;
+  const { subjects, difficulty } = req.body || {};
+  const roomCode = normalizeRoomCode(req.body?.roomCode);
 
-    if (!roomCode) {
-      return res.status(400).json({ success: false, error: "roomCode is required." });
+  if (!roomCode) {
+    return res
+      .status(400)
+      .json({ success: false, error: "roomCode is required." });
+  }
+
+  const normalizedSubjects = Array.isArray(subjects)
+    ? subjects.map((s) => String(s).trim()).filter(Boolean).join(", ")
+    : typeof subjects === "string"
+      ? subjects.split(",").map((s) => s.trim()).filter(Boolean).join(", ")
+      : "";
+
+  let formattedData;
+  let usedFallback = false;
+
+  try {
+    const response = await generateQuiz(normalizedSubjects, difficulty);
+    const rawQuizData = Array.isArray(response)
+      ? response
+      : response?.questions || [];
+
+    formattedData = formatAiQuizQuestions(rawQuizData);
+    if (!formattedData.length) {
+      throw new Error("No valid questions returned from AI generator.");
     }
 
-    const normalizedSubjects = Array.isArray(subjects)
-      ? subjects.map((s) => String(s).trim()).filter(Boolean).join(", ")
-      : typeof subjects === "string"
-        ? subjects.split(",").map((s) => s.trim()).filter(Boolean).join(", ")
-        : "";
-
-    let formattedData;
-
-    try {
-      const response = await generateQuiz(normalizedSubjects, difficulty);
-      const rawQuizData = Array.isArray(response) ? response : (response.questions || []);
-
-      if (!rawQuizData.length) throw new Error("No questions returned from AI generator.");
-
-      formattedData = rawQuizData.map((q) => ({
-        question: q.question,
-        options: q.options,
-        correctAnswer: typeof q.correctOption === "number" ? q.correctOption : (q.correctAnswer ?? q.options.indexOf(q.correctOption)),
-        explanation: q.explanation || ""
-      }));
-
-      console.log("AI quiz generated successfully:", formattedData.length, "questions.");
-    } catch (aiError) {
-      console.error("AI quiz generation failed:", aiError.message);
-      return res.status(500).json({
-        success: false,
-        message: "AI quiz generation failed",
-        error: aiError.message,
-      });
-    }
+    console.log(
+      "AI quiz generated successfully:",
+      formattedData.length,
+      "questions."
+    );
+  } catch (aiError) {
+    console.error(
+      "AI quiz generation failed; using fallback quiz:",
+      aiError.message
+    );
+    formattedData = FALLBACK_QUIZ;
+    usedFallback = true;
+  }
 
   try {
     await Quiz.findOneAndUpdate(
@@ -475,18 +536,24 @@ app.post("/api/init-quiz", async (req, res) => {
     );
     return res.json({
       success: true,
-      message: "Quiz initialized successfully!",
+      usedFallback,
+      message: usedFallback
+        ? "AI quiz generation failed; loaded fallback quiz."
+        : "Quiz initialized successfully!",
       quizData: formattedData,
     });
   } catch (dbError) {
     console.error("DB error saving quiz:", dbError);
-    return res.status(500).json({ success: false, error: "Failed to save quiz to database." });
+    return res
+      .status(500)
+      .json({ success: false, error: "Failed to save quiz to database." });
   }
 });
 
 app.post("/api/save-quiz", async (req, res) => {
   try {
-    const { roomCode, quizData } = req.body;
+    const roomCode = normalizeRoomCode(req.body?.roomCode);
+    const quizData = req.body?.quizData;
 
     // Validate received data
     if (!roomCode || !Array.isArray(quizData)) {
@@ -528,16 +595,20 @@ app.post("/api/save-quiz", async (req, res) => {
 
 // API to Fetch Quiz
 app.post("/api/get-quiz", async (req, res) => {
-  const { roomCode } = req.body;
+  const roomCode = normalizeRoomCode(req.body?.roomCode);
 
   if (!roomCode) {
-    return res.status(400).json({ success: false, message: "roomCode is required." });
+    return res
+      .status(400)
+      .json({ success: false, message: "roomCode is required." });
   }
 
   try {
     const quiz = await Quiz.findOne({ roomCode });
     if (!quiz) {
-      return res.status(404).json({ success: false, message: "No quiz found for this room." });
+      return res
+        .status(404)
+        .json({ success: false, message: "No quiz found for this room." });
     }
     return res.json({ success: true, quizData: quiz.quizData });
   } catch (error) {
@@ -548,7 +619,8 @@ app.post("/api/get-quiz", async (req, res) => {
 
 app.post("/results", async (req, res) => {
   try {
-    const { userId, roomCode, score, totalQuestions, answers } = req.body;
+    const { userId, score, totalQuestions, answers } = req.body || {};
+    const roomCode = normalizeRoomCode(req.body?.roomCode);
 
     const newResult = new Result({
       userId,
@@ -562,22 +634,31 @@ app.post("/results", async (req, res) => {
     return res.status(201).json({ success: true, result: newResult });
   } catch (error) {
     console.error("Error saving results:", error);
-    return res.status(500).json({ success: false, message: "Error saving results", error: error.message });
+    return res.status(500).json({
+      success: false,
+      message: "Error saving results",
+      error: error.message,
+    });
   }
 });
 
 app.get("/results", async (req, res) => {
   try {
-    const { userId, roomCode } = req.query;
+    const { userId } = req.query;
+    const roomCode = normalizeRoomCode(req.query?.roomCode);
     const filter = {};
     if (userId) filter.userId = String(userId);
-    if (roomCode) filter.roomCode = String(roomCode);
+    if (roomCode) filter.roomCode = roomCode;
 
     const results = await Result.find(filter).sort({ createdAt: -1, _id: -1 });
     return res.json(results);
   } catch (error) {
     console.error("Error fetching results:", error);
-    return res.status(500).json({ success: false, message: "Error fetching results", error: error.message });
+    return res.status(500).json({
+      success: false,
+      message: "Error fetching results",
+      error: error.message,
+    });
   }
 });
 

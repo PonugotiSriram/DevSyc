@@ -80,10 +80,15 @@ const ExitIcon = () => (
   </svg>
 );
 
+const normalizeRoomCode = (value) =>
+  String(value || "").trim().toUpperCase();
+
 export default function Test() {
   // --- All your existing state and logic remains untouched ---
   const nav = useNavigate();
-  const [roomCode, setRoomCode] = useState(localStorage.getItem("roomCode"));
+  const [roomCode, setRoomCode] = useState(() =>
+    normalizeRoomCode(localStorage.getItem("roomCode"))
+  );
   const [quizData, setQuizData] = useState(null);
   const [userId, setUserId] = useState(localStorage.getItem("userId"));
   const [isHost, setIsHost] = useState(
@@ -91,6 +96,7 @@ export default function Test() {
   );
   const [quizSubject, setQuizSubject] = useState("");
   const [quizDifficulty, setQuizDifficulty] = useState("easy");
+  const [isGenerating, setIsGenerating] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState("default");
@@ -107,9 +113,10 @@ export default function Test() {
   }, [roomCode, userId]);
 
   const handleRoomJoin = (code, id) => {
-    localStorage.setItem("roomCode", code);
+    const normalizedCode = normalizeRoomCode(code);
+    localStorage.setItem("roomCode", normalizedCode);
     localStorage.setItem("userId", id);
-    setRoomCode(code);
+    setRoomCode(normalizedCode);
     setUserId(id);
     setIsHost(localStorage.getItem("role") === "admin");
     setView("default");
@@ -129,27 +136,36 @@ export default function Test() {
   };
 
   const generateQuiz = async () => {
-    try {
-      if (!quizSubject.trim()) {
-        toast.error("Please enter a subject.");
-        return;
-      }
+    if (isGenerating) return;
+    const normalizedCode = normalizeRoomCode(roomCode);
+    if (!quizSubject.trim()) {
+      toast.error("Please enter a subject.");
+      return;
+    }
+    if (!normalizedCode) {
+      toast.error("No room code found. Please join a room first.");
+      return;
+    }
 
-      const response = await fetch(
-        `${BACKEND_URL}/api/init-quiz`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            subjects: [quizSubject],
-            difficulty: quizDifficulty,
-            roomCode,
-          }),
-        }
-      );
+    try {
+      setIsGenerating(true);
+      const response = await fetch(`${BACKEND_URL}/api/init-quiz`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subjects: [quizSubject.trim()],
+          difficulty: quizDifficulty,
+          roomCode: normalizedCode,
+        }),
+      });
 
       const data = await response.json();
       if (response.ok && data.success) {
+        if (data.usedFallback) {
+          toast.warn(
+            data.message || "AI unavailable — loaded fallback quiz questions."
+          );
+        }
         if (Array.isArray(data.quizData)) {
           setQuizData(data.quizData);
         }
@@ -161,6 +177,8 @@ export default function Test() {
     } catch (err) {
       console.error("Error:", err);
       toast.error(err.message || "An error occurred while generating the quiz.");
+    } finally {
+      setIsGenerating(false);
     }
   };
 
@@ -243,15 +261,17 @@ export default function Test() {
                 <option value="hard">Hard</option>
               </select>
               <button
-                className="w-full flex items-center justify-center bg-gradient-to-r from-purple-600 to-indigo-600 text-white font-bold rounded-lg px-4 py-3 hover:from-purple-700 hover:to-indigo-700 transition-transform transform hover:scale-105 shadow-lg"
+                className="w-full flex items-center justify-center bg-gradient-to-r from-purple-600 to-indigo-600 text-white font-bold rounded-lg px-4 py-3 hover:from-purple-700 hover:to-indigo-700 disabled:from-slate-600 disabled:to-slate-700 disabled:cursor-wait disabled:hover:scale-100 transition-transform transform hover:scale-105 shadow-lg"
                 onClick={generateQuiz}
+                disabled={isGenerating}
               >
                 <AiIcon />
-                Generate Quiz
+                {isGenerating ? "Generating..." : "Generate Quiz"}
               </button>
               <button
-                className="w-full bg-slate-600 text-slate-200 px-4 py-3 rounded-lg hover:bg-slate-500 transition"
+                className="w-full bg-slate-600 text-slate-200 px-4 py-3 rounded-lg hover:bg-slate-500 disabled:opacity-50 disabled:cursor-not-allowed transition"
                 onClick={() => setView("default")}
+                disabled={isGenerating}
               >
                 Back
               </button>
