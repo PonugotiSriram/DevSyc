@@ -16,10 +16,11 @@ import {
   Settings,
 } from "lucide-react";
 import axios from "axios";
+import { BACKEND_URL } from "../config";
 
 // --- Socket.IO Connection ---
 // Ensure the server URL is correct
-const socket = io.connect("https://devsync-backend-tbv2.onrender.com/");
+const socket = io.connect(BACKEND_URL);
 
 // --- Interactive Pomodoro Timer Component ---
 const PomodoroCircle = ({ time, duration, isRunning, onToggle }) => {
@@ -177,16 +178,20 @@ const JoinCreate = () => {
   };
 
   const handleSend = async () => {
-    if (!email || !roomCode)
+    const trimmedEmail = email.trim();
+    const trimmedRoomCode = roomCode.trim();
+    if (!trimmedEmail || !trimmedRoomCode)
       return toast.warn("Please enter a room code and email.");
     try {
-      const res = await axios.post(
-        "https://devsync-backend-tbv2.onrender.com/send-code",
-        { roomCode, email }
+      const res = await axios.post(`${BACKEND_URL}/send-code`, {
+        roomCode: trimmedRoomCode,
+        email: trimmedEmail,
+      });
+      toast.success(res.data?.message || "Email sent successfully!");
+    } catch (error) {
+      toast.error(
+        error.response?.data?.message || "Failed to send email."
       );
-      toast.success(res.data.message || "Email sent successfully!");
-    } catch {
-      toast.error("Failed to send email.");
     }
   };
 

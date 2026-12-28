@@ -67,45 +67,175 @@ export async function createRoom(req, res) {
   }
 }
 
-export const sendCode = async (req, res) => {
-  try {
-    const { roomCode, email } = req.body;
-    console.log("Received request to send code:", { roomCode, email });
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-    // Create a transporter using nodemailer
-    const transporter = nodemailer.createTransport({
-      service: "gmail",
-      auth: {
-        user: "theguywhoapproves@gmail.com",
-        pass: "bkpt okmx dkfh frmu",
-      },
+const escapeHtml = (value) =>
+  String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const sanitizeHeaderText = (value) =>
+  String(value).replace(/[\r\n]+/g, " ").trim();
+
+const createEmailTransporter = () => {
+  const emailUser = (process.env.EMAIL_USER || "").trim();
+  const emailPass = (process.env.EMAIL_PASS || "").trim();
+  const emailHost = (process.env.EMAIL_HOST || "").trim();
+  const emailPort = Number(process.env.EMAIL_PORT) || 587;
+  const emailSecure =
+    process.env.EMAIL_SECURE !== undefined
+      ? process.env.EMAIL_SECURE === "true"
+      : emailPort === 465;
+
+  const baseConfig = {
+    auth: {
+      user: emailUser,
+      pass: emailPass,
+    },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
+  };
+
+  if (emailHost) {
+    return nodemailer.createTransport({
+      ...baseConfig,
+      host: emailHost,
+      port: emailPort,
+      secure: emailSecure,
+    });
+  }
+
+  return nodemailer.createTransport({
+    ...baseConfig,
+    service: (process.env.EMAIL_SERVICE || "gmail").trim(),
+  });
+};
+
+export const sendCode = async (req, res) => {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const recipient = String(body.to || body.email || "").trim();
+  const roomCode = typeof body.roomCode === "string" ? body.roomCode.trim() : "";
+  const code = typeof body.code === "string" ? body.code : "";
+  const language = typeof body.language === "string" ? body.language.trim() : "";
+  const hasCodeSnippet = code.trim().length > 0;
+
+  if (!recipient || !EMAIL_REGEX.test(recipient)) {
+    return res.status(400).json({
+      success: false,
+      message: "A valid recipient email address ('to' or 'email') is required.",
+    });
+  }
+
+  if (hasCodeSnippet && !language) {
+    return res.status(400).json({
+      success: false,
+      message: "The 'language' field is required when sharing a code snippet.",
+    });
+  }
+
+  if (!hasCodeSnippet && !roomCode) {
+    return res.status(400).json({
+      success: false,
+      message:
+        "Provide either 'roomCode' or both 'code' and 'language' to send an email.",
+    });
+  }
+
+  const emailUser = (process.env.EMAIL_USER || "").trim();
+  const emailPass = (process.env.EMAIL_PASS || "").trim();
+
+  if (!emailUser || !emailPass) {
+    return res.status(500).json({
+      success: false,
+      message:
+        "Email service is not configured on the server. Missing EMAIL_USER or EMAIL_PASS environment variables.",
+    });
+  }
+
+  const customSubject =
+    typeof body.subject === "string" ? sanitizeHeaderText(body.subject) : "";
+  const subject =
+    customSubject ||
+    (hasCodeSnippet
+      ? roomCode
+        ? `Shared ${sanitizeHeaderText(language)} code from DevSync (Room: ${sanitizeHeaderText(roomCode)})`
+        : `Shared ${sanitizeHeaderText(language)} code from DevSync`
+      : "Your Room Code for DevSync");
+
+  const textParts = ["Welcome to DevSync!"];
+  if (roomCode) {
+    textParts.push("", `Room Code: ${roomCode}`);
+  }
+  if (hasCodeSnippet) {
+    textParts.push(
+      "",
+      `Language: ${language}`,
+      "",
+      "Shared Code:",
+      "----------------------------------------",
+      code,
+      "----------------------------------------"
+    );
+  } else {
+    textParts.push(
+      "",
+      "Use this code to join the room and start collaborating with your team."
+    );
+  }
+  textParts.push("", "Happy coding!");
+  const textBody = textParts.join("\n");
+
+  const roomCodeHtml = roomCode
+    ? `
+        <p style="margin: 0 0 12px; color: #374151;">Here is your room code to join the collaborative coding session:</p>
+        <div style="background-color: #1F2937; padding: 14px 16px; border-radius: 8px; margin: 16px 0;">
+          <strong style="color: #FFFFFF; font-size: 16px; letter-spacing: 0.5px;">Room Code: ${escapeHtml(roomCode)}</strong>
+        </div>
+      `
+    : "";
+
+  const codeSnippetHtml = hasCodeSnippet
+    ? `
+        <p style="margin: 16px 0 8px; color: #374151;"><strong>Language:</strong> ${escapeHtml(language)}</p>
+        <pre style="margin: 0 0 16px; padding: 16px; background-color: #0F172A; color: #E2E8F0; border-radius: 8px; overflow-x: auto; font-family: 'Fira Code', Consolas, Monaco, 'Courier New', monospace; font-size: 13px; line-height: 1.5; white-space: pre;"><code>${escapeHtml(code)}</code></pre>
+      `
+    : "";
+
+  const htmlBody = `
+    <div style="font-family: Arial, sans-serif; max-width: 680px; margin: 0 auto; color: #111827; line-height: 1.5;">
+      <h2 style="color: #4F46E5; margin-bottom: 12px;">Welcome to DevSync!</h2>
+      ${roomCodeHtml}
+      ${codeSnippetHtml}
+      <p style="margin: 16px 0 0; color: #4B5563;">Happy coding!</p>
+    </div>
+  `;
+
+  try {
+    const transporter = createEmailTransporter();
+    const fromAddress = (process.env.EMAIL_FROM || emailUser).trim();
+
+    await transporter.sendMail({
+      from: fromAddress,
+      to: recipient,
+      subject,
+      text: textBody,
+      html: htmlBody,
     });
 
-    // Email content
-    const mailOptions = {
-      from: "theguywhoapproves@gmail.com",
-      to: email,
-      subject: "Your Room Code for CodeCollab",
-      html: `
-        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-          <h2 style="color: #4F46E5;">Welcome to CodeCollab!</h2>
-          <p>Here is your room code to join the collaborative coding session:</p>
-          <div style="background-color: #1F2937; padding: 15px; border-radius: 5px; margin: 20px 0;">
-            <h3 style="color: #fff; margin: 0;">Room Code: ${roomCode}</h3>
-          </div>
-          <p>You can use this code to join the room and start coding with your team.</p>
-          <p>Happy coding!</p>
-        </div>
-      `,
-    };
-
-    await transporter.sendMail(mailOptions);
-    console.log("Email sent successfully");
-    res.json({ message: "Email sent successfully" });
+    return res.status(200).json({
+      success: true,
+      message: "Email sent successfully",
+    });
   } catch (error) {
     console.error("Error sending email:", error);
-    res
-      .status(500)
-      .json({ message: "Error sending email", error: error.message });
+    return res.status(500).json({
+      success: false,
+      message: "Failed to send email. Please try again later.",
+      error: error.code || error.message,
+    });
   }
 };

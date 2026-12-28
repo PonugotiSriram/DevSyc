@@ -9,7 +9,6 @@ import { rooms, users } from "./sharedState/sharedState.js";
 import roomRoutes from "./routes/roomRoutes.js";
 import Quiz from "./models/Quiz.js"; // Fixed casing to match actual file
 import Result from "./models/Result.js";
-import nodemailer from "nodemailer";
 import { generateQuiz } from "./ai-quiz.js";
 import { jsonrepair } from "jsonrepair";
 import chatHistory from "./models/chatRoom.js";
@@ -436,46 +435,6 @@ app.get("/results", async (req, res) => {
   } catch (error) {
     console.error("Error fetching results:", error);
     return res.status(500).json({ success: false, message: "Error fetching results", error: error.message });
-  }
-});
-
-// Nodemailer configuration
-// TODO: Move SMTP credentials to env vars: process.env.EMAIL_USER and process.env.EMAIL_PASS
-const transporter = nodemailer.createTransport({
-  service: "gmail",
-  auth: {
-    user: process.env.EMAIL_USER || "theguywhoapproves@gmail.com",
-    pass: process.env.EMAIL_PASS || "bkpt okmx dkfh frmu",
-  },
-});
-
-// Add this before the server.listen
-app.post("/send-code", async (req, res) => {
-  const { roomCode, email } = req.body;
-  console.log(roomCode, email);
-  try {
-    const mailOptions = {
-      from: "theguywhoapproves@gmail.com",
-      to: email,
-      subject: "Your Room Code for CodeCollab",
-      html: `
-        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-          <h2 style="color: #4F46E5;">Welcome to CodeCollab!</h2>
-          <p>Here is your room code to join the collaborative coding session:</p>
-          <div style="background-color: #1F2937; padding: 15px; border-radius: 5px; margin: 20px 0;">
-            <h3 style="color: #fff; margin: 0;">Room Code: ${roomCode}</h3>
-          </div>
-          <p>You can use this code to join the room and start coding with your team.</p>
-          <p>Happy coding!</p>
-        </div>
-      `,
-    };
-
-    await transporter.sendMail(mailOptions);
-    res.json({ message: "Email sent successfully" });
-  } catch (error) {
-    console.error("Error sending email:", error);
-    res.status(500).json({ message: "Error sending email" });
   }
 });
 
