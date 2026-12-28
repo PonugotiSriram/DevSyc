@@ -1,4 +1,5 @@
 import { nanoid } from "nanoid";
+import axios from "axios";
 import { users, rooms } from "../sharedState/sharedState.js";
 import nodemailer from "nodemailer";
 import RoomHistory from "../models/RoomHistory.js";
@@ -80,6 +81,18 @@ const escapeHtml = (value) =>
 const sanitizeHeaderText = (value) =>
   String(value).replace(/[\r\n]+/g, " ").trim();
 
+const parseSenderAddress = (raw) => {
+  const trimmed = String(raw || "").trim();
+  const match = trimmed.match(/^(.*?)<([^>]+)>$/);
+  if (match) {
+    return {
+      name: match[1].trim().replace(/^"|"$/g, "") || "DevSync",
+      email: match[2].trim(),
+    };
+  }
+  return { name: "DevSync", email: trimmed };
+};
+
 const createEmailTransporter = () => {
   const emailUser = (process.env.EMAIL_USER || "").trim();
   const emailPass = (process.env.EMAIL_PASS || "").trim();
@@ -145,14 +158,34 @@ export const sendCode = async (req, res) => {
     });
   }
 
+  const brevoApiKey = (process.env.BREVO_API_KEY || "").trim();
+  const resendApiKey = (process.env.RESEND_API_KEY || "").trim();
   const emailUser = (process.env.EMAIL_USER || "").trim();
   const emailPass = (process.env.EMAIL_PASS || "").trim();
+  const configuredFrom = (process.env.EMAIL_FROM || emailUser).trim();
 
-  if (!emailUser || !emailPass) {
+  if (brevoApiKey) {
+    const sender = parseSenderAddress(configuredFrom);
+    if (!sender.email) {
+      return res.status(500).json({
+        success: false,
+        message:
+          "Email service is not configured on the server. Missing EMAIL_FROM (or EMAIL_USER) for Brevo.",
+      });
+    }
+  } else if (resendApiKey) {
+    if (!configuredFrom) {
+      return res.status(500).json({
+        success: false,
+        message:
+          "Email service is not configured on the server. Missing EMAIL_FROM (or EMAIL_USER) for Resend.",
+      });
+    }
+  } else if (!emailUser || !emailPass) {
     return res.status(500).json({
       success: false,
       message:
-        "Email service is not configured on the server. Missing EMAIL_USER or EMAIL_PASS environment variables.",
+        "Email service is not configured on the server. Set BREVO_API_KEY, RESEND_API_KEY, or both EMAIL_USER and EMAIL_PASS environment variables.",
     });
   }
 
@@ -215,27 +248,70 @@ export const sendCode = async (req, res) => {
   `;
 
   try {
-    const transporter = createEmailTransporter();
-    const fromAddress = (process.env.EMAIL_FROM || emailUser).trim();
-
-    await transporter.sendMail({
-      from: fromAddress,
-      to: recipient,
-      subject,
-      text: textBody,
-      html: htmlBody,
-    });
+    if (brevoApiKey) {
+      const sender = parseSenderAddress(configuredFrom);
+      await axios.post(
+        "https://api.brevo.com/v3/smtp/email",
+        {
+          sender: { name: sender.name, email: sender.email },
+          to: [{ email: recipient }],
+          subject,
+          textContent: textBody,
+          htmlContent: htmlBody,
+        },
+        {
+          headers: {
+            "api-key": brevoApiKey,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          timeout: 15000,
+        }
+      );
+    } else if (resendApiKey) {
+      await axios.post(
+        "https://api.resend.com/emails",
+        {
+          from: configuredFrom,
+          to: [recipient],
+          subject,
+          text: textBody,
+          html: htmlBody,
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${resendApiKey}`,
+            "Content-Type": "application/json",
+          },
+          timeout: 15000,
+        }
+      );
+    } else {
+      const transporter = createEmailTransporter();
+      await transporter.sendMail({
+        from: configuredFrom,
+        to: recipient,
+        subject,
+        text: textBody,
+        html: htmlBody,
+      });
+    }
 
     return res.status(200).json({
       success: true,
       message: "Email sent successfully",
     });
   } catch (error) {
-    console.error("Error sending email:", error);
+    const providerError =
+      error.response?.data?.message ||
+      error.response?.data?.error ||
+      error.code ||
+      error.message;
+    console.error("Error sending email:", error.response?.data || error.message);
     return res.status(500).json({
       success: false,
       message: "Failed to send email. Please try again later.",
-      error: error.code || error.message,
+      error: providerError,
     });
   }
 };
