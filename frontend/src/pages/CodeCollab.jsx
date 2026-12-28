@@ -17,6 +17,13 @@ import {
 import { io } from "socket.io-client";
 import { executeCode } from "../assets/api";
 import { BACKEND_URL } from "../config";
+import { PROBLEMS } from "../data/problems";
+
+const DIFFICULTY_STYLES = {
+  Easy: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
+  Medium: "bg-amber-500/15 text-amber-400 border-amber-500/30",
+  Hard: "bg-rose-500/15 text-rose-400 border-rose-500/30",
+};
 
 const socket = io.connect(BACKEND_URL);
 // --- Main Component ---
@@ -54,8 +61,7 @@ const CodeCollab = () => {
   const [value, setValue] = useState("");
   const [output, setOutput] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
-  const [language, setLanguage] = useState("java"); 
-  const [questions, setQuestions] = useState([]);
+  const [language, setLanguage] = useState("java");
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [leave, setLeave] = useState(false);
 
@@ -73,40 +79,6 @@ const CodeCollab = () => {
       setTimeout(() => nav("/"), 2000);
       return;
     }
-
-    const dummyQuestions = [
-      {
-        title: "Two Sum",
-        description:
-          "Given an array of integers `nums` and an integer `target`, return indices of the two numbers such that they add up to `target`.",
-        example: {
-          input: "nums = [2, 7, 11, 15], target = 9",
-          output: "[0, 1]",
-          explanation: "Because nums[0] + nums[1] == 9, we return [0, 1].",
-        },
-      },
-      {
-        title: "Reverse a Linked List",
-        description:
-          "Given the `head` of a singly linked list, reverse the list, and return the reversed list.",
-        example: {
-          input: "head = [1,2,3,4,5]",
-          output: "[5,4,3,2,1]",
-          explanation: "The list is reversed node by node.",
-        },
-      },
-      {
-        title: "Valid Parentheses",
-        description:
-          "Given a string `s` containing just the characters '(', ')', '{', '}', '[' and ']', determine if the input string is valid.",
-        example: {
-          input: "s = '()[]{}'",
-          output: "true",
-          explanation: "All brackets are matched and closed properly.",
-        },
-      },
-    ];
-    setQuestions(dummyQuestions);
 
     const handleRemoteEditor = (payload) => {
       if (payload && typeof payload === "object" && payload.senderId === socket.id) {
@@ -183,24 +155,27 @@ const CodeCollab = () => {
   };
 
   const nextQuestion = () =>
-    setCurrentQuestionIndex((prev) => (prev + 1) % questions.length);
+    setCurrentQuestionIndex((prev) => (prev + 1) % PROBLEMS.length);
   const previousQuestion = () =>
     setCurrentQuestionIndex(
-      (prev) => (prev - 1 + questions.length) % questions.length
+      (prev) => (prev - 1 + PROBLEMS.length) % PROBLEMS.length
     );
 
-  const currentQuestion = questions[currentQuestionIndex];
+  const currentQuestion = PROBLEMS[currentQuestionIndex];
 
   return (
     <div className="bg-slate-900 text-white min-h-screen font-sans">
       <div className="flex flex-col lg:flex-row gap-4 p-4 h-screen">
         {/* Left Panel: Problem Description */}
-        <div className="lg:w-[35%] bg-slate-800/50 border border-slate-700 rounded-xl flex flex-col p-6 shadow-lg">
-          <div className="flex justify-between items-center mb-4 pb-4 border-b border-slate-700">
+        <div className="lg:w-[35%] min-h-0 bg-slate-800/50 border border-slate-700 rounded-xl flex flex-col p-6 shadow-lg">
+          <div className="flex justify-between items-center mb-3 pb-3 border-b border-slate-700">
             <h2 className="text-xl font-bold text-purple-400 flex items-center gap-2">
               <BookOpen size={20} /> Problem Description
             </h2>
-            <div className="flex gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-mono text-slate-400">
+                {currentQuestionIndex + 1}/{PROBLEMS.length}
+              </span>
               <button
                 onClick={previousQuestion}
                 className="p-2 rounded-md bg-slate-700 hover:bg-slate-600 transition-colors"
@@ -217,31 +192,84 @@ const CodeCollab = () => {
               </button>
             </div>
           </div>
+
+          <div className="mb-4">
+            <select
+              aria-label="Select problem"
+              value={currentQuestionIndex}
+              onChange={(e) => setCurrentQuestionIndex(Number(e.target.value))}
+              className="w-full bg-slate-900/80 text-slate-100 px-3 py-2 text-sm rounded-lg border border-slate-600 focus:outline-none focus:ring-2 focus:ring-purple-500"
+            >
+              {PROBLEMS.map((problem, index) => (
+                <option key={problem.id} value={index}>
+                  {problem.id}. {problem.title} ({problem.difficulty})
+                </option>
+              ))}
+            </select>
+          </div>
+
           {currentQuestion ? (
-            <div className="space-y-4 overflow-y-auto flex-grow pr-2">
-              <h3 className="text-xl font-semibold text-white">
-                {currentQuestion.title}
-              </h3>
+            <div className="space-y-4 overflow-y-auto flex-grow pr-2 min-h-0">
+              <div className="space-y-2">
+                <h3 className="text-xl font-semibold text-white">
+                  {currentQuestion.id}. {currentQuestion.title}
+                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 text-xs font-semibold rounded-full border ${
+                      DIFFICULTY_STYLES[currentQuestion.difficulty] ||
+                      "bg-slate-700 text-slate-300 border-slate-600"
+                    }`}
+                  >
+                    {currentQuestion.difficulty}
+                  </span>
+                  <span className="inline-flex items-center px-2 py-0.5 text-xs font-medium rounded-full bg-slate-700/70 text-slate-300 border border-slate-600">
+                    {currentQuestion.topic}
+                  </span>
+                </div>
+              </div>
               <p className="text-slate-400 text-sm leading-relaxed">
                 {currentQuestion.description}
               </p>
-              <div className="mt-4">
-                <h4 className="font-semibold text-slate-300 mb-2">Example:</h4>
-                <div className="bg-slate-900/70 rounded-lg p-4 space-y-2 text-sm font-mono border border-slate-700">
-                  <p>
-                    <span className="text-cyan-400">Input:</span>{" "}
-                    {currentQuestion.example.input}
-                  </p>
-                  <p>
-                    <span className="text-cyan-400">Output:</span>{" "}
-                    {currentQuestion.example.output}
-                  </p>
-                  <p>
-                    <span className="text-slate-500">Explanation:</span>{" "}
-                    {currentQuestion.example.explanation}
-                  </p>
-                </div>
+
+              <div className="space-y-3">
+                <h4 className="font-semibold text-slate-300">Examples:</h4>
+                {currentQuestion.examples.map((ex, idx) => (
+                  <div
+                    key={idx}
+                    className="bg-slate-900/70 rounded-lg p-4 space-y-1.5 text-sm font-mono border border-slate-700"
+                  >
+                    <p className="text-xs font-sans font-semibold text-slate-400 uppercase tracking-wide">
+                      Example {idx + 1}
+                    </p>
+                    <p className="break-words">
+                      <span className="text-cyan-400">Input:</span> {ex.input}
+                    </p>
+                    <p className="break-words">
+                      <span className="text-cyan-400">Output:</span> {ex.output}
+                    </p>
+                    {ex.explanation && (
+                      <p className="text-slate-300">
+                        <span className="text-slate-500">Explanation:</span>{" "}
+                        {ex.explanation}
+                      </p>
+                    )}
+                  </div>
+                ))}
               </div>
+
+              {currentQuestion.constraints?.length > 0 && (
+                <div>
+                  <h4 className="font-semibold text-slate-300 mb-2">
+                    Constraints:
+                  </h4>
+                  <ul className="list-disc list-inside space-y-1 text-xs font-mono text-slate-400 bg-slate-900/50 border border-slate-700/80 rounded-lg p-3">
+                    {currentQuestion.constraints.map((constraint, idx) => (
+                      <li key={idx}>{constraint}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           ) : (
             <div className="flex items-center justify-center h-full text-slate-500 animate-pulse">
