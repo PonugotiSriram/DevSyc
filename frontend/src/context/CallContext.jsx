@@ -29,6 +29,8 @@ export const CallProvider = ({ children }) => {
   const socketRef = useRef(null);
   const peerConnectionsRef = useRef({});
   const pendingCandidatesRef = useRef({});
+  const peerFailTimersRef = useRef({});
+  const peerMetaRef = useRef({});
   const remoteTrackSetsRef = useRef({});
   const cameraStreamRef = useRef(null);
   const screenStreamRef = useRef(null);
@@ -45,6 +47,7 @@ export const CallProvider = ({ children }) => {
   const [remoteUsers, setRemoteUsers] = useState([]);
   const [remoteStreams, setRemoteStreams] = useState({});
   const [peerMediaStates, setPeerMediaStates] = useState({});
+  const [peerMeta, setPeerMeta] = useState({});
   const [isMuted, setIsMuted] = useState(false);
   const [isCameraOff, setIsCameraOff] = useState(false);
   const [screenSharing, setScreenSharing] = useState(false);
@@ -72,6 +75,118 @@ export const CallProvider = ({ children }) => {
       userId: userIdRef.current || socket.id,
       hasVideo: Boolean(hasVideo),
       isScreenSharing: Boolean(isScreenSharing),
+    });
+  };
+
+  const clearPeerFailTimer = (peerId) => {
+    if (peerFailTimersRef.current[peerId]) {
+      clearTimeout(peerFailTimersRef.current[peerId]);
+      delete peerFailTimersRef.current[peerId];
+    }
+  };
+
+  const cleanupPeer = (peerId) => {
+    if (!peerId) return;
+    clearPeerFailTimer(peerId);
+    if (peerConnectionsRef.current[peerId]) {
+      try {
+        peerConnectionsRef.current[peerId].onconnectionstatechange = null;
+        peerConnectionsRef.current[peerId].oniceconnectionstatechange = null;
+        peerConnectionsRef.current[peerId].onicecandidate = null;
+        peerConnectionsRef.current[peerId].ontrack = null;
+        peerConnectionsRef.current[peerId].close();
+      } catch (err) {
+        console.warn(`[WebRTC] Error closing PC for ${peerId}:`, err);
+      }
+      delete peerConnectionsRef.current[peerId];
+    }
+    delete pendingCandidatesRef.current[peerId];
+    delete remoteTrackSetsRef.current[peerId];
+    delete peerMetaRef.current[peerId];
+    setRemoteUsers((prev) => prev.filter((u) => u !== peerId));
+    setRemoteStreams((prev) => {
+      if (!Object.prototype.hasOwnProperty.call(prev, peerId)) return prev;
+      const updated = { ...prev };
+      delete updated[peerId];
+      return updated;
+    });
+    setPeerMediaStates((prev) => {
+      if (!Object.prototype.hasOwnProperty.call(prev, peerId)) return prev;
+      const updated = { ...prev };
+      delete updated[peerId];
+      return updated;
+    });
+    setPeerMeta((prev) => {
+      if (!Object.prototype.hasOwnProperty.call(prev, peerId)) return prev;
+      const updated = { ...prev };
+      delete updated[peerId];
+      return updated;
+    });
+  };
+
+  const removeDuplicatePeersForUser = (remoteUserId, keepSocketId) => {
+    if (!remoteUserId) return;
+    const allIds = new Set([
+      ...Object.keys(peerMetaRef.current),
+      ...Object.keys(peerConnectionsRef.current),
+    ]);
+    for (const id of allIds) {
+      if (id === keepSocketId) continue;
+      if (peerMetaRef.current[id]?.userId === remoteUserId) {
+        console.log(
+          `[WebRTC] Removing duplicate tile ${id} for user ${remoteUserId} (keeping ${keepSocketId})`
+        );
+        cleanupPeer(id);
+      }
+    }
+  };
+
+  const pruneStalePeers = (validPeerIds) => {
+    const validSet = new Set((validPeerIds || []).filter(Boolean));
+    const trackedIds = new Set([
+      ...Object.keys(peerConnectionsRef.current),
+      ...Object.keys(remoteTrackSetsRef.current),
+      ...Object.keys(peerMetaRef.current),
+    ]);
+    for (const id of trackedIds) {
+      if (!validSet.has(id)) {
+        console.log(`[WebRTC] Pruning stale peer not in call:peers: ${id}`);
+        cleanupPeer(id);
+      }
+    }
+    setRemoteStreams((prev) => {
+      let changed = false;
+      const updated = { ...prev };
+      for (const id of Object.keys(updated)) {
+        if (!validSet.has(id)) {
+          delete updated[id];
+          changed = true;
+        }
+      }
+      return changed ? updated : prev;
+    });
+    setRemoteUsers((prev) => prev.filter((id) => validSet.has(id)));
+    setPeerMediaStates((prev) => {
+      let changed = false;
+      const updated = { ...prev };
+      for (const id of Object.keys(updated)) {
+        if (!validSet.has(id)) {
+          delete updated[id];
+          changed = true;
+        }
+      }
+      return changed ? updated : prev;
+    });
+    setPeerMeta((prev) => {
+      let changed = false;
+      const updated = { ...prev };
+      for (const id of Object.keys(updated)) {
+        if (!validSet.has(id)) {
+          delete updated[id];
+          changed = true;
+        }
+      }
+      return changed ? updated : prev;
     });
   };
 
@@ -237,19 +352,54 @@ export const CallProvider = ({ children }) => {
         console.error("[WebRTC] Call socket connect_error:", err?.message || err);
       });
 
-      socket.on("call:peers", (existingPeers) => {
+      socket.on("call:peers", (existingPeers, peerInfoMap) => {
+        const peerList = Array.isArray(existingPeers)
+          ? existingPeers.filter((id) => id && id !== socket.id)
+          : [];
         console.log(
           `[WebRTC] Existing call peers in ${roomCode}:`,
-          existingPeers
+          peerList,
+          peerInfoMap
         );
+        if (peerInfoMap && typeof peerInfoMap === "object") {
+          for (const [peerId, info] of Object.entries(peerInfoMap)) {
+            if (peerId && peerId !== socket.id) {
+              peerMetaRef.current[peerId] = info;
+            }
+          }
+          setPeerMeta((prev) => ({ ...prev, ...peerInfoMap }));
+        }
+        pruneStalePeers(peerList);
       });
 
-      socket.on("user-joined", async (joinedSocketId, callPeers) => {
-        console.log("[WebRTC] user-joined:", joinedSocketId, "callPeers:", callPeers);
+      socket.on("user-joined", async (joinedSocketId, callPeers, joinedMeta) => {
+        console.log(
+          "[WebRTC] user-joined:",
+          joinedSocketId,
+          "callPeers:",
+          callPeers,
+          "meta:",
+          joinedMeta
+        );
         if (!joinedSocketId || joinedSocketId === socket.id) return;
+
+        if (joinedMeta && typeof joinedMeta === "object") {
+          if (joinedMeta.userId) {
+            removeDuplicatePeersForUser(joinedMeta.userId, joinedSocketId);
+          }
+          peerMetaRef.current[joinedSocketId] = joinedMeta;
+          setPeerMeta((prev) => ({ ...prev, [joinedSocketId]: joinedMeta }));
+        }
+
+        if (Array.isArray(callPeers)) {
+          const otherCallPeers = callPeers.filter((id) => id && id !== socket.id);
+          pruneStalePeers(otherCallPeers);
+        }
+
         setRemoteUsers((prev) => [...new Set([...prev, joinedSocketId])]);
 
         if (peerConnectionsRef.current[joinedSocketId]) {
+          clearPeerFailTimer(joinedSocketId);
           peerConnectionsRef.current[joinedSocketId].close();
           delete peerConnectionsRef.current[joinedSocketId];
         }
@@ -340,23 +490,7 @@ export const CallProvider = ({ children }) => {
 
       socket.on("user-left", (id) => {
         console.log("[WebRTC] user-left:", id);
-        if (peerConnectionsRef.current[id]) {
-          peerConnectionsRef.current[id].close();
-          delete peerConnectionsRef.current[id];
-        }
-        delete pendingCandidatesRef.current[id];
-        delete remoteTrackSetsRef.current[id];
-        setRemoteUsers((prev) => prev.filter((u) => u !== id));
-        setRemoteStreams((prev) => {
-          const updated = { ...prev };
-          delete updated[id];
-          return updated;
-        });
-        setPeerMediaStates((prev) => {
-          const updated = { ...prev };
-          delete updated[id];
-          return updated;
-        });
+        cleanupPeer(id);
       });
 
       socket.on("room:kicked", (payload = {}) => {
@@ -428,12 +562,43 @@ export const CallProvider = ({ children }) => {
       }
     };
 
+    const scheduleFailCleanup = (stateLabel) => {
+      if (peerFailTimersRef.current[remoteUserId]) return;
+      peerFailTimersRef.current[remoteUserId] = setTimeout(() => {
+        delete peerFailTimersRef.current[remoteUserId];
+        console.warn(
+          `[WebRTC] Removing failed peer ${remoteUserId} after timeout (${stateLabel})`
+        );
+        cleanupPeer(remoteUserId);
+      }, 3000);
+    };
+
     pc.onconnectionstatechange = () => {
-      console.log(`[WebRTC] connectionState (${remoteUserId}):`, pc.connectionState);
+      const state = pc.connectionState;
+      console.log(`[WebRTC] connectionState (${remoteUserId}):`, state);
+      if (state === "closed") {
+        cleanupPeer(remoteUserId);
+      } else if (state === "failed") {
+        scheduleFailCleanup(`connectionState=${state}`);
+      } else if (state === "connected" || state === "connecting") {
+        clearPeerFailTimer(remoteUserId);
+      }
     };
 
     pc.oniceconnectionstatechange = () => {
-      console.log(`[WebRTC] iceConnectionState (${remoteUserId}):`, pc.iceConnectionState);
+      const state = pc.iceConnectionState;
+      console.log(`[WebRTC] iceConnectionState (${remoteUserId}):`, state);
+      if (state === "closed") {
+        cleanupPeer(remoteUserId);
+      } else if (state === "failed") {
+        scheduleFailCleanup(`iceConnectionState=${state}`);
+      } else if (
+        state === "connected" ||
+        state === "completed" ||
+        state === "checking"
+      ) {
+        clearPeerFailTimer(remoteUserId);
+      }
     };
 
     pc.ontrack = (event) => {
@@ -447,6 +612,21 @@ export const CallProvider = ({ children }) => {
   };
 
   const leaveCall = () => {
+    const roomCode =
+      activeRoomRef.current ||
+      normalizeRoomCode(localStorage.getItem("roomCode")) ||
+      "";
+    if (socketRef.current) {
+      if (socketRef.current.connected && roomCode) {
+        socketRef.current.emit("call:leave", {
+          roomCode,
+          userId: userIdRef.current || socketRef.current.id,
+        });
+      }
+      socketRef.current.removeAllListeners();
+      socketRef.current.disconnect();
+      socketRef.current = null;
+    }
     if (screenTrackRef.current) {
       screenTrackRef.current.onended = null;
       screenTrackRef.current.stop();
@@ -460,25 +640,31 @@ export const CallProvider = ({ children }) => {
       cameraStreamRef.current.getTracks().forEach((t) => t.stop());
       cameraStreamRef.current = null;
     }
-    Object.values(peerConnectionsRef.current).forEach((pc) => pc.close());
+    Object.keys(peerFailTimersRef.current).forEach(clearPeerFailTimer);
+    Object.values(peerConnectionsRef.current).forEach((pc) => {
+      try {
+        pc.onconnectionstatechange = null;
+        pc.oniceconnectionstatechange = null;
+        pc.onicecandidate = null;
+        pc.ontrack = null;
+        pc.close();
+      } catch (_) {}
+    });
     peerConnectionsRef.current = {};
     pendingCandidatesRef.current = {};
+    peerMetaRef.current = {};
     remoteTrackSetsRef.current = {};
     stoppingScreenRef.current = false;
     startingCallRef.current = false;
     inCallRef.current = false;
     activeRoomRef.current = "";
-    if (socketRef.current) {
-      socketRef.current.removeAllListeners();
-      socketRef.current.disconnect();
-      socketRef.current = null;
-    }
     setLocalStream(null);
     setIsInCall(false);
     setConnected(false);
     setRemoteUsers([]);
     setRemoteStreams({});
     setPeerMediaStates({});
+    setPeerMeta({});
     setScreenSharing(false);
   };
 
@@ -678,6 +864,7 @@ export const CallProvider = ({ children }) => {
         remoteStreams,
         remoteUsers,
         peerMediaStates,
+        peerMeta,
         isMuted,
         isCameraOff,
         screenSharing,

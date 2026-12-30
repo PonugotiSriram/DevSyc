@@ -41,6 +41,7 @@ const connectDB = async () => {
 let timeOnline = {};
 let connections = {};
 let callConnections = {};
+let callSocketMeta = {};
 let roomHistory = {};
 let boardRecords = {};
 let roomHosts = {};
@@ -186,12 +187,34 @@ const getLiveCallSockets = (cleanRoom) => {
   for (const id of callConnections[cleanRoom]) {
     if (!id || seen.has(id)) continue;
     const activeSocket = io.sockets.sockets.get(id);
-    if (!activeSocket) continue;
+    if (!activeSocket) {
+      delete callSocketMeta[id];
+      continue;
+    }
     seen.add(id);
     live.push(id);
   }
   callConnections[cleanRoom] = live;
   return live;
+};
+
+const removeCallSocket = (socketId, cleanRoom) => {
+  if (!cleanRoom || !socketId) return false;
+  let wasCallSocket = false;
+  if (Array.isArray(callConnections[cleanRoom])) {
+    wasCallSocket = callConnections[cleanRoom].includes(socketId);
+    callConnections[cleanRoom] = callConnections[cleanRoom].filter(
+      (id) => id !== socketId
+    );
+  }
+  delete callSocketMeta[socketId];
+  if (wasCallSocket) {
+    const remainingCallSockets = getLiveCallSockets(cleanRoom);
+    for (const peerId of remainingCallSockets) {
+      io.to(peerId).emit("user-left", socketId);
+    }
+  }
+  return wasCallSocket;
 };
 
 const getCleanRoomMembers = (cleanRoom) => {
@@ -313,6 +336,7 @@ const removeSocketFromRoom = (
       (id) => id !== socket.id
     );
   }
+  delete callSocketMeta[socket.id];
 
   socket.leave(cleanRoom);
 
@@ -447,18 +471,54 @@ io.on("connection", (socket) => {
       // Only notify active WebRTC call peers when a call socket joins (never SideBar/Board/etc.)
       if (isCallSocket === true) {
         socket.data.isCallSocket = true;
+
+        // Replace any older/stale call socket for the same userId in this room
+        const priorSockets = getLiveCallSockets(cleanRoom);
+        const staleForUser = priorSockets.filter((id) => {
+          if (id === socket.id) return false;
+          const meta = callSocketMeta[id];
+          const oldSocket = io.sockets.sockets.get(id);
+          const oldUid = meta?.userId || oldSocket?.data?.userId || "";
+          return Boolean(cleanUserId && oldUid && oldUid === cleanUserId);
+        });
+        for (const staleId of staleForUser) {
+          console.log(
+            `[Call] Removing stale call socket ${staleId} for user ${cleanUserId} in ${cleanRoom}`
+          );
+          removeCallSocket(staleId, cleanRoom);
+        }
+
         if (!callConnections[cleanRoom].includes(socket.id)) {
           callConnections[cleanRoom].push(socket.id);
         }
+        callSocketMeta[socket.id] = {
+          userId: cleanUserId,
+          userName: resolvedName || "",
+          roomCode: cleanRoom,
+        };
+
         const liveCallSockets = getLiveCallSockets(cleanRoom);
         const existingPeers = liveCallSockets.filter((id) => id !== socket.id);
+        const peerInfoMap = {};
+        for (const peerId of existingPeers) {
+          const meta = callSocketMeta[peerId];
+          const peerSock = io.sockets.sockets.get(peerId);
+          const uid = meta?.userId || peerSock?.data?.userId || "";
+          const uname =
+            meta?.userName ||
+            roomUserNames[cleanRoom]?.[uid] ||
+            peerSock?.data?.userName ||
+            "";
+          peerInfoMap[peerId] = { userId: uid, userName: uname };
+        }
+        const selfMeta = { userId: cleanUserId, userName: resolvedName || "" };
         console.log(
           `[Call] ${socket.id} (${resolvedName || cleanUserId}) joined call in ${cleanRoom}. Existing peers:`,
           existingPeers
         );
-        socket.emit("call:peers", existingPeers);
+        socket.emit("call:peers", existingPeers, peerInfoMap);
         for (const peerId of existingPeers) {
-          io.to(peerId).emit("user-joined", socket.id, liveCallSockets);
+          io.to(peerId).emit("user-joined", socket.id, liveCallSockets, selfMeta);
         }
       }
 
@@ -614,6 +674,7 @@ io.on("connection", (socket) => {
 
       const remainingCallSockets = getLiveCallSockets(cleanRoom);
       for (const kickedId of kickedCallSocketIds) {
+        delete callSocketMeta[kickedId];
         for (const peerId of remainingCallSockets) {
           io.to(peerId).emit("user-left", kickedId);
         }
@@ -845,6 +906,24 @@ io.on("connection", (socket) => {
   socket.on("ping-check", (cb) => {
     cb(); // Immediately call the callback
   });
+  const handleLeaveCallEvent = (payload = {}) => {
+    try {
+      const cleanRoom = normalizeRoomCode(
+        payload.roomCode || socket.data?.roomCode || callSocketMeta[socket.id]?.roomCode
+      );
+      if (!cleanRoom) return;
+      const removed = removeCallSocket(socket.id, cleanRoom);
+      socket.data.isCallSocket = false;
+      console.log(
+        `[Call] ${socket.id} left call in ${cleanRoom} (removed=${removed})`
+      );
+    } catch (error) {
+      console.error("Error in call:leave:", error);
+    }
+  };
+  socket.on("call:leave", handleLeaveCallEvent);
+  socket.on("leave-call", handleLeaveCallEvent);
+
   socket.on("leave-room", (payload = {}) => {
     try {
       const cleanRoom = normalizeRoomCode(
@@ -869,6 +948,11 @@ io.on("connection", (socket) => {
       const joinedRooms = new Set();
       for (const room in connections) {
         if (connections[room].includes(socket.id)) {
+          joinedRooms.add(normalizeRoomCode(room));
+        }
+      }
+      for (const room in callConnections) {
+        if (callConnections[room].includes(socket.id)) {
           joinedRooms.add(normalizeRoomCode(room));
         }
       }

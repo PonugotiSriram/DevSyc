@@ -1,8 +1,10 @@
 ﻿import React, { useEffect, useRef, useState, useCallback } from "react";
+import { useNavigate } from "react-router-dom";
 import { Maximize2, Minimize2, LayoutGrid, Expand, VideoOff } from "lucide-react";
 import { useCall } from "../context/CallContext";
 
 const VideoCall = () => {
+  const navigate = useNavigate();
   const {
     isInCall,
     connected,
@@ -10,6 +12,7 @@ const VideoCall = () => {
     localStream,
     remoteStreams,
     peerMediaStates,
+    peerMeta,
     isMuted,
     isCameraOff,
     screenSharing,
@@ -21,6 +24,8 @@ const VideoCall = () => {
   } = useCall();
 
   const containerRef = useRef(null);
+  const hasAutoJoinedRef = useRef(false);
+  const [leftCall, setLeftCall] = useState(false);
   const [focusedId, setFocusedId] = useState(null); // null | "local" | remoteSocketId
   const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -28,10 +33,24 @@ const VideoCall = () => {
   const totalTiles = 1 + remoteEntries.length;
 
   useEffect(() => {
-    if (!isInCall) {
+    if (!isInCall && !leftCall && !hasAutoJoinedRef.current) {
+      hasAutoJoinedRef.current = true;
       startCall();
     }
-  }, [isInCall]);
+  }, [isInCall, leftCall, startCall]);
+
+  const handleLeaveCall = useCallback(() => {
+    setLeftCall(true);
+    setFocusedId(null);
+    leaveCall();
+    navigate("/dashboard");
+  }, [leaveCall, navigate]);
+
+  const handleRejoinCall = useCallback(() => {
+    setLeftCall(false);
+    hasAutoJoinedRef.current = true;
+    startCall();
+  }, [startCall]);
 
   // Keep focusedId valid if a remote peer leaves
   useEffect(() => {
@@ -119,11 +138,13 @@ const VideoCall = () => {
     const remoteState = peerMediaStates?.[id];
     const isRemoteScreen = Boolean(remoteState?.isScreenSharing);
     const remoteExplicitlyOff = remoteState?.hasVideo === false;
+    const displayName =
+      peerMeta?.[id]?.userName || `Peer (${id.slice(0, 5)})`;
 
     return (
       <VideoTile
         key={id}
-        label={`Peer (${id.slice(0, 5)})${isRemoteScreen ? " • Sharing Screen" : ""}`}
+        label={`${displayName}${isRemoteScreen ? " • Sharing Screen" : ""}`}
         stream={remoteStream}
         muted={false}
         showPlaceholder={remoteExplicitlyOff}
@@ -253,12 +274,22 @@ const VideoCall = () => {
           </button>
 
           <button
-            onClick={leaveCall}
+            onClick={handleLeaveCall}
             className="px-4 py-2 bg-red-600 text-white rounded-lg font-medium hover:bg-red-700 transition-colors"
           >
             Leave Call
           </button>
         </div>
+
+        {leftCall && !isInCall && (
+          <button
+            type="button"
+            onClick={handleRejoinCall}
+            className="px-4 py-2 bg-emerald-600 text-white rounded-lg font-medium hover:bg-emerald-700 transition-colors"
+          >
+            Rejoin Call
+          </button>
+        )}
 
         {!connected && isInCall && (
           <p className="text-sm text-gray-400">Connecting your media...</p>
