@@ -3,6 +3,8 @@ import { io } from "socket.io-client";
 import { RoomEntry } from "../components/Room-entry";
 import { QuizUpload } from "../components/Quiz-upload";
 import { QuizRenderer } from "../components/Quiz-render";
+import { LiveBattle } from "../components/LiveBattle";
+import { Swords } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "react-toastify";
 import { BACKEND_URL } from "../config";
@@ -355,6 +357,14 @@ export default function Test() {
             onExit={() => setView("default")}
           />
         );
+      case "liveBattle":
+        return (
+          <LiveBattle
+            roomCode={roomCode}
+            userId={userId}
+            onExit={() => setView("default")}
+          />
+        );
       case "generateAI":
         return canCreateQuiz ? (
           <div className="w-full max-w-md bg-slate-800 p-6 rounded-xl shadow-2xl border border-slate-700">
@@ -459,6 +469,14 @@ export default function Test() {
             )}
 
             <div className="w-full flex flex-col gap-4">
+              <button
+                className="w-full flex items-center justify-center gap-2 p-4 bg-gradient-to-r from-amber-500 to-orange-600 text-white rounded-lg hover:from-amber-600 hover:to-orange-700 hover:scale-105 transition-all duration-200 shadow-lg"
+                onClick={() => setView("liveBattle")}
+              >
+                <Swords size={20} />
+                <span className="font-bold text-lg">Live Battle</span>
+              </button>
+
               <button
                 className="w-full flex items-center justify-center p-4 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 hover:scale-105 transition-all duration-200 shadow-lg"
                 onClick={() => setView("quizRender")}

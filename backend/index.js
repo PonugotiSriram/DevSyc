@@ -42,6 +42,7 @@ let timeOnline = {};
 let connections = {};
 let callConnections = {};
 let callSocketMeta = {};
+let activeBattles = {};
 let roomHistory = {};
 let boardRecords = {};
 let roomHosts = {};
@@ -178,6 +179,248 @@ const ensureRoomState = (cleanRoom) => {
   if (!callConnections[cleanRoom]) callConnections[cleanRoom] = [];
   if (!roomQuizEditors[cleanRoom]) roomQuizEditors[cleanRoom] = new Set();
   if (!roomUserNames[cleanRoom]) roomUserNames[cleanRoom] = {};
+};
+
+const sanitizeBattleQuestion = (q, index, total) => {
+  if (!q) return null;
+  return {
+    index,
+    total,
+    type: q.type || "mcq",
+    topic: q.topic || "",
+    question: q.question || "",
+    codeSnippet: q.codeSnippet || "",
+    options: Array.isArray(q.options) ? q.options : [],
+    // Strictly never include correctAnswer or explanation before reveal!
+  };
+};
+
+const clearBattleTimer = (battle) => {
+  if (battle?.revealTimer) {
+    clearTimeout(battle.revealTimer);
+    battle.revealTimer = null;
+  }
+};
+
+const getBattleHostId = (cleanRoom, battle) =>
+  roomHosts[cleanRoom] || battle?.hostId || null;
+
+const isBattleHost = (cleanRoom, requesterId, battle) => {
+  const hostId = getBattleHostId(cleanRoom, battle);
+  return Boolean(requesterId && hostId && requesterId === hostId);
+};
+
+const buildBattleLeaderboard = (battle) => {
+  if (!battle?.participants) return [];
+  const currentAnswers = battle.answers?.[battle.currentIndex] || {};
+
+  return Object.values(battle.participants)
+    .map((p) => ({
+      userId: p.userId,
+      userName: p.userName || "Roommate",
+      score: p.score || 0,
+      correctCount: p.correctCount || 0,
+      wrongCount: p.wrongCount || 0,
+      totalTimeSeconds: Math.round((p.totalTimeSeconds || 0) * 10) / 10,
+      answeredCurrent: Boolean(currentAnswers[p.userId]),
+      connected: Boolean(p.connected),
+    }))
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (b.correctCount !== a.correctCount) return b.correctCount - a.correctCount;
+      return a.totalTimeSeconds - b.totalTimeSeconds;
+    })
+    .map((entry, idx) => ({ ...entry, rank: idx + 1 }));
+};
+
+const buildLobbyPayload = (cleanRoom, battle) => ({
+  roomCode: cleanRoom,
+  quizId: battle.quizId,
+  hostId: getBattleHostId(cleanRoom, battle),
+  status: battle.status,
+  topic: battle.topic || "",
+  difficulty: battle.difficulty || "medium",
+  totalQuestions: battle.totalQuestions,
+  perQuestionSeconds: battle.perQuestionSeconds,
+  participants: buildBattleLeaderboard(battle),
+});
+
+const persistBattleResults = async (battle) => {
+  if (!battle || battle.persisted) return;
+  battle.persisted = true;
+
+  try {
+    const leaderboard = buildBattleLeaderboard(battle);
+    const rankMap = new Map(leaderboard.map((row) => [row.userId, row.rank]));
+    const docs = [];
+
+    for (const participant of Object.values(battle.participants)) {
+      const answerEntries = [];
+      let correctCount = 0;
+
+      for (let i = 0; i < battle.totalQuestions; i++) {
+        const q = battle.questions[i];
+        const submitted = battle.answers?.[i]?.[participant.userId] || null;
+        const isCorrect = Boolean(submitted?.isCorrect);
+        if (isCorrect) correctCount += 1;
+
+        answerEntries.push({
+          questionIndex: i,
+          selectedAnswer: submitted ? submitted.selectedAnswer : null,
+          correctAnswer: q?.correctAnswer ?? null,
+          isCorrect,
+          topic: q?.topic || "",
+          type: q?.type || "mcq",
+          timeSpentSeconds: submitted ? submitted.timeSpentSeconds : 0,
+        });
+      }
+
+      const total = battle.totalQuestions;
+      const accuracy = total > 0 ? Math.round((correctCount / total) * 100) : 0;
+
+      docs.push({
+        userId: participant.userId,
+        userName: participant.userName || "",
+        roomCode: battle.roomCode,
+        score: correctCount,
+        totalQuestions: total,
+        total,
+        accuracy,
+        timeTakenSeconds: Math.round(participant.totalTimeSeconds || 0),
+        answers: answerEntries,
+        aiReport: {
+          mode: "battle",
+          battlePoints: participant.score || 0,
+          rank: rankMap.get(participant.userId) || null,
+        },
+      });
+    }
+
+    if (docs.length > 0) {
+      await Result.insertMany(docs);
+      console.log(
+        `[Battle] Persisted ${docs.length} QuizAttempt results for room ${battle.roomCode}`
+      );
+    }
+  } catch (err) {
+    console.error("[Battle] Failed to persist battle results:", err);
+  }
+};
+
+const revealBattleQuestion = (cleanRoom) => {
+  const battle = activeBattles[cleanRoom];
+  if (!battle || battle.status !== "question") return;
+
+  clearBattleTimer(battle);
+  battle.status = "reveal";
+
+  const idx = battle.currentIndex;
+  const q = battle.questions[idx];
+  if (!q) return;
+
+  const optionCounts = new Array(
+    Array.isArray(q.options) ? q.options.length : 0
+  ).fill(0);
+  const qAnswers = battle.answers?.[idx] || {};
+  for (const ans of Object.values(qAnswers)) {
+    if (
+      typeof ans?.selectedAnswer === "number" &&
+      ans.selectedAnswer >= 0 &&
+      ans.selectedAnswer < optionCounts.length
+    ) {
+      optionCounts[ans.selectedAnswer] += 1;
+    }
+  }
+
+  io.to(cleanRoom).emit("battle:reveal", {
+    roomCode: cleanRoom,
+    hostId: getBattleHostId(cleanRoom, battle),
+    questionIndex: idx,
+    totalQuestions: battle.totalQuestions,
+    correctAnswer: q.correctAnswer,
+    explanation: q.explanation || "",
+    optionCounts,
+    leaderboard: buildBattleLeaderboard(battle),
+    isLastQuestion: idx >= battle.totalQuestions - 1,
+  });
+};
+
+const startBattleQuestion = (cleanRoom, index) => {
+  const battle = activeBattles[cleanRoom];
+  if (!battle) return;
+
+  clearBattleTimer(battle);
+  if (index >= battle.totalQuestions) {
+    finishBattle(cleanRoom);
+    return;
+  }
+
+  battle.currentIndex = index;
+  battle.status = "question";
+  const now = Date.now();
+  battle.questionStartedAt = now;
+  battle.questionEndsAt = now + battle.perQuestionSeconds * 1000;
+  if (!battle.answers[index]) battle.answers[index] = {};
+
+  battle.revealTimer = setTimeout(() => {
+    revealBattleQuestion(cleanRoom);
+  }, battle.perQuestionSeconds * 1000 + 250);
+
+  const sanitized = sanitizeBattleQuestion(
+    battle.questions[index],
+    index,
+    battle.totalQuestions
+  );
+
+  io.to(cleanRoom).emit("battle:question", {
+    roomCode: cleanRoom,
+    hostId: getBattleHostId(cleanRoom, battle),
+    questionIndex: index,
+    totalQuestions: battle.totalQuestions,
+    perQuestionSeconds: battle.perQuestionSeconds,
+    questionStartedAt: battle.questionStartedAt,
+    questionEndsAt: battle.questionEndsAt,
+    question: sanitized,
+    totalParticipants: Object.keys(battle.participants).length,
+  });
+};
+
+const finishBattle = async (cleanRoom) => {
+  const battle = activeBattles[cleanRoom];
+  if (!battle) return;
+
+  clearBattleTimer(battle);
+  battle.status = "finished";
+
+  const leaderboard = buildBattleLeaderboard(battle);
+  io.to(cleanRoom).emit("battle:finished", {
+    roomCode: cleanRoom,
+    hostId: getBattleHostId(cleanRoom, battle),
+    topic: battle.topic || "",
+    difficulty: battle.difficulty || "medium",
+    totalQuestions: battle.totalQuestions,
+    leaderboard,
+  });
+
+  await persistBattleResults(battle);
+};
+
+const detachSocketFromBattle = (socketId, cleanRoom) => {
+  const battle = activeBattles[cleanRoom];
+  if (!battle?.participants) return;
+  let changed = false;
+  for (const participant of Object.values(battle.participants)) {
+    if (participant.socketIds?.has(socketId)) {
+      participant.socketIds.delete(socketId);
+      if (participant.socketIds.size === 0) {
+        participant.connected = false;
+      }
+      changed = true;
+    }
+  }
+  if (changed && battle.status === "lobby") {
+    io.to(cleanRoom).emit("battle:lobby-update", buildLobbyPayload(cleanRoom, battle));
+  }
 };
 
 const getLiveCallSockets = (cleanRoom) => {
@@ -337,6 +580,7 @@ const removeSocketFromRoom = (
     );
   }
   delete callSocketMeta[socket.id];
+  detachSocketFromBattle(socket.id, cleanRoom);
 
   socket.leave(cleanRoom);
 
@@ -897,6 +1141,349 @@ io.on("connection", (socket) => {
   }
 });
 
+  socket.on("battle:join-lobby", async ({ roomCode, userId, userName } = {}) => {
+    try {
+      const cleanRoom = normalizeRoomCode(roomCode || socket.data?.roomCode);
+      if (!cleanRoom) return;
+
+      const cleanUserId = String(
+        userId || socket.data?.userId || socket.id
+      ).trim();
+      ensureRoomState(cleanRoom);
+
+      if (!socket.rooms.has(cleanRoom)) {
+        socket.join(cleanRoom);
+      }
+      socket.data.roomCode = cleanRoom;
+      socket.data.userId = cleanUserId;
+      socket.roomCode = cleanRoom;
+      socket.userId = cleanUserId;
+
+      // Resolve display name cleanly
+      let resolvedName = "";
+      const incomingName = typeof userName === "string" ? userName.trim() : "";
+      const cachedName = roomUserNames[cleanRoom][cleanUserId] || "";
+      if (isStrongDisplayName(incomingName, { userId: cleanUserId, socketId: socket.id })) {
+        resolvedName = incomingName;
+      } else if (isStrongDisplayName(cachedName, { userId: cleanUserId, socketId: socket.id })) {
+        resolvedName = cachedName;
+      } else {
+        const dbName = await lookupDisplayNameFromDb(cleanUserId);
+        resolvedName = dbName || incomingName || cachedName || "Roommate";
+      }
+      if (resolvedName && !isRawIdentifier(resolvedName, socket.id)) {
+        roomUserNames[cleanRoom][cleanUserId] = resolvedName;
+      }
+
+      if (!roomHosts[cleanRoom]) {
+        roomHosts[cleanRoom] = cleanUserId;
+      }
+
+      let battle = activeBattles[cleanRoom];
+      if (!battle) {
+        const quiz = await Quiz.findOne({ roomCode: cleanRoom }).lean();
+        if (!quiz || !Array.isArray(quiz.quizData) || quiz.quizData.length === 0) {
+          socket.emit("battle:error", {
+            message: "No quiz found for this room. Ask the host to create one first.",
+          });
+          return;
+        }
+
+        battle = {
+          roomCode: cleanRoom,
+          quizId: quiz._id?.toString() || cleanRoom,
+          topic: quiz.topic || "",
+          difficulty: quiz.difficulty || "medium",
+          hostId: roomHosts[cleanRoom] || cleanUserId,
+          status: "lobby",
+          questions: quiz.quizData,
+          totalQuestions: quiz.quizData.length,
+          perQuestionSeconds: quiz.perQuestionSeconds || 30,
+          currentIndex: -1,
+          questionStartedAt: null,
+          questionEndsAt: null,
+          revealTimer: null,
+          participants: {},
+          answers: {},
+          persisted: false,
+        };
+        activeBattles[cleanRoom] = battle;
+      }
+
+      if (!battle.participants[cleanUserId]) {
+        battle.participants[cleanUserId] = {
+          userId: cleanUserId,
+          userName: resolvedName || "Roommate",
+          score: 0,
+          correctCount: 0,
+          wrongCount: 0,
+          totalTimeSeconds: 0,
+          socketIds: new Set(),
+          connected: true,
+        };
+      }
+      const participant = battle.participants[cleanUserId];
+      if (resolvedName && !isRawIdentifier(resolvedName, socket.id)) {
+        participant.userName = resolvedName;
+      }
+      participant.socketIds.add(socket.id);
+      participant.connected = true;
+
+      // Send full current state to joining/reconnecting socket (never leaking correctAnswer during question!)
+      const statePayload = buildLobbyPayload(cleanRoom, battle);
+      if (battle.status === "question" && battle.currentIndex >= 0) {
+        statePayload.questionIndex = battle.currentIndex;
+        statePayload.questionStartedAt = battle.questionStartedAt;
+        statePayload.questionEndsAt = battle.questionEndsAt;
+        statePayload.question = sanitizeBattleQuestion(
+          battle.questions[battle.currentIndex],
+          battle.currentIndex,
+          battle.totalQuestions
+        );
+        const userAns = battle.answers?.[battle.currentIndex]?.[cleanUserId];
+        statePayload.lockedAnswer = userAns ? userAns.selectedAnswer : null;
+        statePayload.answeredCount = Object.keys(
+          battle.answers?.[battle.currentIndex] || {}
+        ).length;
+      } else if (battle.status === "reveal" && battle.currentIndex >= 0) {
+        const q = battle.questions[battle.currentIndex];
+        const optionCounts = new Array(
+          Array.isArray(q?.options) ? q.options.length : 0
+        ).fill(0);
+        for (const ans of Object.values(battle.answers?.[battle.currentIndex] || {})) {
+          if (
+            typeof ans?.selectedAnswer === "number" &&
+            ans.selectedAnswer >= 0 &&
+            ans.selectedAnswer < optionCounts.length
+          ) {
+            optionCounts[ans.selectedAnswer] += 1;
+          }
+        }
+        statePayload.questionIndex = battle.currentIndex;
+        statePayload.question = sanitizeBattleQuestion(
+          q,
+          battle.currentIndex,
+          battle.totalQuestions
+        );
+        statePayload.correctAnswer = q?.correctAnswer;
+        statePayload.explanation = q?.explanation || "";
+        statePayload.optionCounts = optionCounts;
+        statePayload.isLastQuestion = battle.currentIndex >= battle.totalQuestions - 1;
+        statePayload.leaderboard = buildBattleLeaderboard(battle);
+      } else if (battle.status === "finished") {
+        statePayload.leaderboard = buildBattleLeaderboard(battle);
+      }
+
+      socket.emit("battle:state", statePayload);
+      io.to(cleanRoom).emit("battle:lobby-update", buildLobbyPayload(cleanRoom, battle));
+    } catch (error) {
+      console.error("Error in battle:join-lobby:", error);
+      socket.emit("battle:error", { message: "Failed to join battle lobby." });
+    }
+  });
+
+  socket.on("battle:start", async ({ roomCode } = {}) => {
+    try {
+      const cleanRoom = normalizeRoomCode(roomCode || socket.data?.roomCode);
+      const requesterId = String(socket.data?.userId || socket.userId || "").trim();
+      const battle = activeBattles[cleanRoom];
+      if (!battle) {
+        socket.emit("battle:error", { message: "Battle lobby not initialized." });
+        return;
+      }
+      if (!isBattleHost(cleanRoom, requesterId, battle)) {
+        socket.emit("battle:error", { message: "Only the host can start the battle." });
+        return;
+      }
+
+      // Reload latest quiz from DB if starting fresh or restarting
+      try {
+        const latestQuiz = await Quiz.findOne({ roomCode: cleanRoom }).lean();
+        if (latestQuiz && Array.isArray(latestQuiz.quizData) && latestQuiz.quizData.length > 0) {
+          battle.quizId = latestQuiz._id?.toString() || cleanRoom;
+          battle.topic = latestQuiz.topic || "";
+          battle.difficulty = latestQuiz.difficulty || "medium";
+          battle.questions = latestQuiz.quizData;
+          battle.totalQuestions = latestQuiz.quizData.length;
+          battle.perQuestionSeconds = latestQuiz.perQuestionSeconds || 30;
+        }
+      } catch (err) {
+        console.warn("[Battle] Using cached quiz on start:", err?.message || err);
+      }
+
+      // Reset participant scores & answers cleanly
+      battle.answers = {};
+      battle.persisted = false;
+      for (const participant of Object.values(battle.participants)) {
+        participant.score = 0;
+        participant.correctCount = 0;
+        participant.wrongCount = 0;
+        participant.totalTimeSeconds = 0;
+      }
+
+      console.log(`[Battle] Host ${requesterId} started battle in ${cleanRoom}`);
+      startBattleQuestion(cleanRoom, 0);
+    } catch (error) {
+      console.error("Error in battle:start:", error);
+    }
+  });
+
+  socket.on("battle:submit-answer", ({ roomCode, questionIndex, selectedAnswer } = {}) => {
+    try {
+      const cleanRoom = normalizeRoomCode(roomCode || socket.data?.roomCode);
+      const userId = String(socket.data?.userId || socket.userId || "").trim();
+      const battle = activeBattles[cleanRoom];
+      if (!battle || battle.status !== "question" || !userId) return;
+
+      const idx = Number(questionIndex);
+      if (idx !== battle.currentIndex) return;
+
+      const q = battle.questions[idx];
+      if (!q || !Array.isArray(q.options)) return;
+
+      const choice = Number(selectedAnswer);
+      if (!Number.isInteger(choice) || choice < 0 || choice >= q.options.length) {
+        return;
+      }
+
+      if (!battle.answers[idx]) battle.answers[idx] = {};
+      if (battle.answers[idx][userId]) return; // Prevent double-submit
+
+      const now = Date.now();
+      const elapsedMs = Math.max(0, now - (battle.questionStartedAt || now));
+      const totalMs = Math.max(1000, battle.perQuestionSeconds * 1000);
+      const timeSpentSeconds = Math.min(
+        battle.perQuestionSeconds,
+        Math.round(elapsedMs / 100) / 10
+      );
+      const remainingRatio = Math.max(
+        0,
+        Math.min(1, ((battle.questionEndsAt || now) - now) / totalMs)
+      );
+      const isCorrect = choice === q.correctAnswer;
+      const points = isCorrect ? Math.round(500 + 500 * remainingRatio) : 0;
+
+      battle.answers[idx][userId] = {
+        selectedAnswer: choice,
+        isCorrect,
+        points,
+        timeSpentSeconds,
+        submittedAt: now,
+      };
+
+      const participant = battle.participants[userId];
+      if (participant) {
+        participant.score = (participant.score || 0) + points;
+        if (isCorrect) participant.correctCount = (participant.correctCount || 0) + 1;
+        else participant.wrongCount = (participant.wrongCount || 0) + 1;
+        participant.totalTimeSeconds = (participant.totalTimeSeconds || 0) + timeSpentSeconds;
+      }
+
+      // Ack WITHOUT revealing correctAnswer or isCorrect before reveal!
+      socket.emit("battle:answer-ack", {
+        questionIndex: idx,
+        selectedAnswer: choice,
+        locked: true,
+      });
+
+      const answeredUserIds = Object.keys(battle.answers[idx]);
+      const connectedParticipants = Object.values(battle.participants).filter(
+        (p) => p.connected
+      );
+      io.to(cleanRoom).emit("battle:progress", {
+        questionIndex: idx,
+        answeredCount: answeredUserIds.length,
+        totalParticipants: Object.keys(battle.participants).length,
+        answeredUserIds,
+      });
+
+      // Auto-reveal if every connected participant has answered
+      const allConnectedAnswered =
+        connectedParticipants.length > 0 &&
+        connectedParticipants.every((p) => Boolean(battle.answers[idx][p.userId]));
+      if (allConnectedAnswered) {
+        clearBattleTimer(battle);
+        battle.revealTimer = setTimeout(() => {
+          revealBattleQuestion(cleanRoom);
+        }, 350);
+      }
+    } catch (error) {
+      console.error("Error in battle:submit-answer:", error);
+    }
+  });
+
+  socket.on("battle:reveal", ({ roomCode } = {}) => {
+    try {
+      const cleanRoom = normalizeRoomCode(roomCode || socket.data?.roomCode);
+      const requesterId = String(socket.data?.userId || socket.userId || "").trim();
+      const battle = activeBattles[cleanRoom];
+      if (!battle) return;
+      if (!isBattleHost(cleanRoom, requesterId, battle)) {
+        socket.emit("battle:error", { message: "Only the host can reveal answers." });
+        return;
+      }
+      revealBattleQuestion(cleanRoom);
+    } catch (error) {
+      console.error("Error in battle:reveal:", error);
+    }
+  });
+
+  socket.on("battle:next", ({ roomCode } = {}) => {
+    try {
+      const cleanRoom = normalizeRoomCode(roomCode || socket.data?.roomCode);
+      const requesterId = String(socket.data?.userId || socket.userId || "").trim();
+      const battle = activeBattles[cleanRoom];
+      if (!battle) return;
+      if (!isBattleHost(cleanRoom, requesterId, battle)) {
+        socket.emit("battle:error", { message: "Only the host can advance questions." });
+        return;
+      }
+
+      if (battle.status === "question") {
+        revealBattleQuestion(cleanRoom);
+        return;
+      }
+
+      const nextIndex = battle.currentIndex + 1;
+      if (nextIndex >= battle.totalQuestions) {
+        finishBattle(cleanRoom);
+      } else {
+        startBattleQuestion(cleanRoom, nextIndex);
+      }
+    } catch (error) {
+      console.error("Error in battle:next:", error);
+    }
+  });
+
+  socket.on("battle:reset", ({ roomCode } = {}) => {
+    try {
+      const cleanRoom = normalizeRoomCode(roomCode || socket.data?.roomCode);
+      const requesterId = String(socket.data?.userId || socket.userId || "").trim();
+      const battle = activeBattles[cleanRoom];
+      if (!battle) return;
+      if (!isBattleHost(cleanRoom, requesterId, battle)) {
+        socket.emit("battle:error", { message: "Only the host can reset the battle." });
+        return;
+      }
+      clearBattleTimer(battle);
+      battle.status = "lobby";
+      battle.currentIndex = -1;
+      battle.questionStartedAt = null;
+      battle.questionEndsAt = null;
+      battle.answers = {};
+      battle.persisted = false;
+      for (const participant of Object.values(battle.participants)) {
+        participant.score = 0;
+        participant.correctCount = 0;
+        participant.wrongCount = 0;
+        participant.totalTimeSeconds = 0;
+      }
+      io.to(cleanRoom).emit("battle:state", buildLobbyPayload(cleanRoom, battle));
+    } catch (error) {
+      console.error("Error in battle:reset:", error);
+    }
+  });
+
   socket.on("room-users", (roomCode) => {
     const cleanRoom = normalizeRoomCode(roomCode);
     if (!cleanRoom) return;
@@ -955,6 +1542,9 @@ io.on("connection", (socket) => {
         if (callConnections[room].includes(socket.id)) {
           joinedRooms.add(normalizeRoomCode(room));
         }
+      }
+      for (const room in activeBattles) {
+        detachSocketFromBattle(socket.id, room);
       }
       if (socket.data?.roomCode) {
         joinedRooms.add(normalizeRoomCode(socket.data.roomCode));
@@ -1385,6 +1975,167 @@ app.get("/results", async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Error fetching results",
+      error: error.message,
+    });
+  }
+});
+
+app.get("/api/room-analytics", async (req, res) => {
+  try {
+    const roomCode = normalizeRoomCode(req.query?.roomCode);
+    if (!roomCode) {
+      return res
+        .status(400)
+        .json({ success: false, message: "roomCode is required." });
+    }
+
+    const [quiz, attempts] = await Promise.all([
+      Quiz.findOne({ roomCode }).lean(),
+      Result.find({ roomCode }).sort({ createdAt: -1, _id: -1 }).lean(),
+    ]);
+
+    const quizQuestions = Array.isArray(quiz?.quizData) ? quiz.quizData : [];
+    const totalQuestions =
+      quizQuestions.length || attempts[0]?.totalQuestions || 0;
+
+    // Best/latest attempt per participant for the room leaderboard
+    const latestByUser = new Map();
+    for (const attempt of attempts) {
+      const uid = String(attempt.userId || "").trim();
+      if (!uid) continue;
+      if (!latestByUser.has(uid)) {
+        latestByUser.set(uid, attempt);
+      }
+    }
+
+    const leaderboard = Array.from(latestByUser.values())
+      .map((a) => {
+        const total = Number(a.total ?? a.totalQuestions ?? totalQuestions ?? 0);
+        const score = Number(a.score ?? 0);
+        const accuracy =
+          a.accuracy !== undefined && Number.isFinite(Number(a.accuracy))
+            ? Number(a.accuracy)
+            : total > 0
+              ? Math.round((score / total) * 100)
+              : 0;
+        const resolvedName =
+          (a.userName && !isRawIdentifier(a.userName) && a.userName) ||
+          (roomUserNames[roomCode]?.[a.userId] &&
+            !isRawIdentifier(roomUserNames[roomCode][a.userId]) &&
+            roomUserNames[roomCode][a.userId]) ||
+          (a.userId && !isRawIdentifier(a.userId) && a.userId.length <= 12 && /^[a-zA-Z _-]+$/.test(a.userId)
+            ? a.userId
+            : "Roommate");
+
+        return {
+          _id: a._id,
+          userId: a.userId,
+          userName: resolvedName,
+          score,
+          totalQuestions: total,
+          accuracy,
+          timeTakenSeconds: Number(a.timeTakenSeconds || 0),
+          battlePoints:
+            a.aiReport && typeof a.aiReport === "object"
+              ? a.aiReport.battlePoints ?? null
+              : null,
+          mode:
+            a.aiReport && typeof a.aiReport === "object" && a.aiReport.mode
+              ? a.aiReport.mode
+              : quiz?.mode || "classic",
+          status: "Completed",
+          completedAt: a.createdAt || null,
+        };
+      })
+      .sort((a, b) => {
+        if ((b.battlePoints ?? -1) !== (a.battlePoints ?? -1)) {
+          return (b.battlePoints ?? -1) - (a.battlePoints ?? -1);
+        }
+        if (b.score !== a.score) return b.score - a.score;
+        return a.timeTakenSeconds - b.timeTakenSeconds;
+      })
+      .map((row, idx) => ({ ...row, rank: idx + 1 }));
+
+    const participantCount = leaderboard.length;
+    const roomAverageScore =
+      participantCount > 0
+        ? Math.round(
+            (leaderboard.reduce((acc, r) => acc + r.score, 0) / participantCount) *
+              10
+          ) / 10
+        : 0;
+    const roomAverageAccuracy =
+      participantCount > 0
+        ? Math.round(
+            leaderboard.reduce((acc, r) => acc + r.accuracy, 0) /
+              participantCount
+          )
+        : 0;
+    const roomAverageTimeSeconds =
+      participantCount > 0
+        ? Math.round(
+            leaderboard.reduce((acc, r) => acc + r.timeTakenSeconds, 0) /
+              participantCount
+          )
+        : 0;
+
+    // Question-wise accuracy across latest attempts
+    const statsCount = Math.max(
+      quizQuestions.length,
+      ...Array.from(latestByUser.values()).map((a) =>
+        Array.isArray(a.answers) ? a.answers.length : 0
+      ),
+      0
+    );
+
+    const questionStats = [];
+    for (let i = 0; i < statsCount; i++) {
+      const q = quizQuestions[i] || null;
+      let qAttempts = 0;
+      let qCorrect = 0;
+      for (const a of latestByUser.values()) {
+        const entry = Array.isArray(a.answers)
+          ? a.answers.find((ans) => ans?.questionIndex === i)
+          : null;
+        if (entry) {
+          qAttempts += 1;
+          if (entry.isCorrect) qCorrect += 1;
+        }
+      }
+      questionStats.push({
+        questionIndex: i,
+        question: q?.question || `Question ${i + 1}`,
+        topic: q?.topic || "",
+        type: q?.type || "mcq",
+        correctAnswer: q?.correctAnswer ?? null,
+        explanation: q?.explanation || "",
+        attempts: qAttempts,
+        correctCount: qCorrect,
+        accuracy: qAttempts > 0 ? Math.round((qCorrect / qAttempts) * 100) : 0,
+      });
+    }
+
+    return res.json({
+      success: true,
+      roomCode,
+      hostId: roomHosts[roomCode] || null,
+      quizMode: quiz?.mode || "classic",
+      topic: quiz?.topic || "",
+      difficulty: quiz?.difficulty || "medium",
+      totalQuestions,
+      participantCount,
+      roomAverageScore,
+      roomAverageAccuracy,
+      roomAverageTimeSeconds,
+      leaderboard,
+      questionStats,
+      attemptsCount: attempts.length,
+    });
+  } catch (error) {
+    console.error("Error computing room analytics:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Error computing room analytics",
       error: error.message,
     });
   }
