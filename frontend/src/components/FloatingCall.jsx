@@ -23,11 +23,23 @@ const FloatingCall = () => {
 
   // Attach local video stream when floating widget mounts or stream updates
   useEffect(() => {
-    if (localVideoRef.current && localStream) {
-      localVideoRef.current.srcObject = localStream;
-      localVideoRef.current.play().catch((err) => console.warn("Local play warning:", err));
-    }
-  }, [localStream, isInCall, location.pathname]);
+    const videoEl = localVideoRef.current;
+    if (!videoEl || !localStream) return;
+
+    const bindStream = () => {
+      videoEl.srcObject = localStream;
+      videoEl.play().catch(() => {});
+    };
+
+    bindStream();
+    localStream.addEventListener("addtrack", bindStream);
+    localStream.addEventListener("removetrack", bindStream);
+
+    return () => {
+      localStream.removeEventListener("addtrack", bindStream);
+      localStream.removeEventListener("removetrack", bindStream);
+    };
+  }, [localStream, isInCall, location.pathname, screenSharing]);
 
   // Keep remote audio active across all routes
   const remoteEntries = Object.entries(remoteStreams || {});
@@ -127,7 +139,7 @@ const RemoteAudioPlayer = ({ stream }) => {
 
     const bindStream = () => {
       audioEl.srcObject = stream;
-      audioEl.play().catch((err) => console.warn("Remote audio play warning:", err));
+      audioEl.play().catch(() => {});
     };
 
     bindStream();
@@ -152,9 +164,8 @@ const MiniRemoteVideo = ({ stream }) => {
     if (!videoEl || !stream) return;
 
     const bindStream = () => {
-      videoEl.srcObject = null;
       videoEl.srcObject = stream;
-      videoEl.play().catch((err) => console.warn("Mini remote play warning:", err));
+      videoEl.play().catch(() => {});
     };
 
     bindStream();

@@ -53,11 +53,12 @@ export const CallProvider = ({ children }) => {
     const queued = pendingCandidatesRef.current[peerId];
     if (!queued || queued.length === 0) return;
     delete pendingCandidatesRef.current[peerId];
+    console.log(`[WebRTC] Flushing ${queued.length} queued ICE candidates for ${peerId}`);
     for (const candidate of queued) {
       try {
         await pc.addIceCandidate(new RTCIceCandidate(candidate));
       } catch (err) {
-        console.error("Queued ICE candidate error:", err);
+        console.error(`[WebRTC] Queued ICE candidate error (${peerId}):`, err);
       }
     }
   };
@@ -165,14 +166,17 @@ export const CallProvider = ({ children }) => {
 
       socket.on("connect", () => {
         setConnected(true);
+        console.log(`[WebRTC] Call socket connected: ${socket.id} joining room ${roomCode}`);
         socket.emit("join-room", {
           roomCode,
           userId: userId || socket.id,
           userName,
+          isCallSocket: true,
         });
       });
 
-      socket.on("user-joined", async (joinedSocketId) => {
+      socket.on("user-joined", async (joinedSocketId, callPeers) => {
+        console.log("[WebRTC] user-joined:", joinedSocketId, "callPeers:", callPeers);
         if (!joinedSocketId || joinedSocketId === socket.id) return;
         setRemoteUsers((prev) => [...new Set([...prev, joinedSocketId])]);
 
@@ -187,19 +191,27 @@ export const CallProvider = ({ children }) => {
         try {
           const offer = await pc.createOffer();
           await pc.setLocalDescription(offer);
-
+          console.log(`[WebRTC] Sending offer -> ${joinedSocketId}`);
           socket.emit("signal", {
             roomCode,
-            message: offer,
-            toId: joinedSocketId,
+            to: joinedSocketId,
+            signal: offer,
           });
         } catch (err) {
-          console.error("Error creating offer:", err);
+          console.error(`[WebRTC] Error creating offer (${joinedSocketId}):`, err);
         }
       });
 
-      socket.on("signal", async (fromId, message) => {
-        if (!fromId || fromId === socket.id || !message) return;
+      socket.on("signal", async (arg1, arg2) => {
+        const fromId =
+          arg1 && typeof arg1 === "object" && "from" in arg1 ? arg1.from : arg1;
+        const payload =
+          arg1 && typeof arg1 === "object" && "signal" in arg1 ? arg1.signal : arg2;
+
+        if (!fromId || fromId === socket.id || !payload) return;
+
+        const signalType = payload.type || (payload.candidate ? "ice" : "unknown");
+        console.log(`[WebRTC] Received signal (${signalType}) <- ${fromId}`);
 
         let pc = peerConnectionsRef.current[fromId];
         if (!pc) {
@@ -208,41 +220,50 @@ export const CallProvider = ({ children }) => {
         }
 
         try {
-          if (message.type === "offer") {
+          if (payload.type === "offer") {
             if (pc.signalingState !== "stable") {
+              console.warn(
+                `[WebRTC] Rolling back signalingState=${pc.signalingState} for offer from ${fromId}`
+              );
               await pc.setLocalDescription({ type: "rollback" });
             }
-            await pc.setRemoteDescription(new RTCSessionDescription(message));
+            await pc.setRemoteDescription(new RTCSessionDescription(payload));
             await flushPendingCandidates(fromId, pc);
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
-
+            console.log(`[WebRTC] Sending answer -> ${fromId}`);
             socket.emit("signal", {
               roomCode,
-              message: answer,
-              toId: fromId,
+              to: fromId,
+              signal: answer,
             });
-          } else if (message.type === "answer") {
+          } else if (payload.type === "answer") {
             if (pc.signalingState === "have-local-offer") {
-              await pc.setRemoteDescription(new RTCSessionDescription(message));
+              await pc.setRemoteDescription(new RTCSessionDescription(payload));
               await flushPendingCandidates(fromId, pc);
-            }
-          } else if (message.candidate) {
-            if (pc.remoteDescription && pc.remoteDescription.type) {
-              await pc.addIceCandidate(new RTCIceCandidate(message.candidate));
             } else {
+              console.warn(
+                `[WebRTC] Ignored answer from ${fromId} in signalingState=${pc.signalingState}`
+              );
+            }
+          } else if (payload.candidate) {
+            if (pc.remoteDescription && pc.remoteDescription.type) {
+              await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+            } else {
+              console.log(`[WebRTC] Queueing ICE candidate <- ${fromId}`);
               if (!pendingCandidatesRef.current[fromId]) {
                 pendingCandidatesRef.current[fromId] = [];
               }
-              pendingCandidatesRef.current[fromId].push(message.candidate);
+              pendingCandidatesRef.current[fromId].push(payload.candidate);
             }
           }
         } catch (err) {
-          console.error("Signaling error:", err);
+          console.error(`[WebRTC] Signaling error (${fromId}, ${signalType}):`, err);
         }
       });
 
       socket.on("user-left", (id) => {
+        console.log("[WebRTC] user-left:", id);
         if (peerConnectionsRef.current[id]) {
           peerConnectionsRef.current[id].close();
           delete peerConnectionsRef.current[id];
@@ -302,20 +323,27 @@ export const CallProvider = ({ children }) => {
 
     pc.onicecandidate = (event) => {
       if (event.candidate && socketRef.current) {
+        console.log(`[WebRTC] Sending ICE candidate -> ${remoteUserId}`);
         socketRef.current.emit("signal", {
           roomCode,
-          message: { candidate: event.candidate },
-          toId: remoteUserId,
+          to: remoteUserId,
+          signal: { candidate: event.candidate },
         });
       }
     };
 
+    pc.onconnectionstatechange = () => {
+      console.log(`[WebRTC] connectionState (${remoteUserId}):`, pc.connectionState);
+    };
+
     pc.oniceconnectionstatechange = () => {
-      console.log(`ICE state (${remoteUserId}):`, pc.iceConnectionState);
+      console.log(`[WebRTC] iceConnectionState (${remoteUserId}):`, pc.iceConnectionState);
     };
 
     pc.ontrack = (event) => {
-      console.log("Remote track received from:", remoteUserId, event.track?.kind);
+      console.log(
+        `[WebRTC] ontrack (${remoteUserId}): kind=${event.track?.kind}, readyState=${event.track?.readyState}, streams=${event.streams?.length || 0}`
+      );
       updateRemoteStreamForPeer(remoteUserId, event);
     };
 
@@ -396,19 +424,21 @@ export const CallProvider = ({ children }) => {
           try {
             const sender = getVideoSender(pc);
             if (sender) {
+              console.log(`[WebRTC] Replacing video track with screenTrack -> ${peerId}`);
               await sender.replaceTrack(screenTrack);
             } else {
+              console.log(`[WebRTC] No video sender; adding screenTrack & renegotiating -> ${peerId}`);
               pc.addTrack(screenTrack, screenStream);
               const offer = await pc.createOffer();
               await pc.setLocalDescription(offer);
               socketRef.current?.emit("signal", {
                 roomCode,
-                message: offer,
-                toId: peerId,
+                to: peerId,
+                signal: offer,
               });
             }
           } catch (err) {
-            console.error(`Screen share replaceTrack error (${peerId}):`, err);
+            console.error(`[WebRTC] Screen share error (${peerId}):`, err);
           }
         }
 
@@ -448,6 +478,7 @@ export const CallProvider = ({ children }) => {
         try {
           const sender = getVideoSender(pc);
           if (sender) {
+            console.log(`[WebRTC] Restoring camera track -> ${peerId}`);
             await sender.replaceTrack(cameraTrack);
           } else if (cameraTrack && cameraStreamRef.current) {
             pc.addTrack(cameraTrack, cameraStreamRef.current);
@@ -455,8 +486,8 @@ export const CallProvider = ({ children }) => {
             await pc.setLocalDescription(offer);
             socketRef.current?.emit("signal", {
               roomCode,
-              message: offer,
-              toId: peerId,
+              to: peerId,
+              signal: offer,
             });
           }
         } catch (err) {

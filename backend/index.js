@@ -40,6 +40,7 @@ const connectDB = async () => {
 };
 let timeOnline = {};
 let connections = {};
+let callConnections = {};
 let roomHistory = {};
 let boardRecords = {};
 let roomHosts = {};
@@ -173,8 +174,24 @@ const lookupDisplayNameFromDb = async (userId) => {
 const ensureRoomState = (cleanRoom) => {
   if (!rooms[cleanRoom]) rooms[cleanRoom] = [];
   if (!connections[cleanRoom]) connections[cleanRoom] = [];
+  if (!callConnections[cleanRoom]) callConnections[cleanRoom] = [];
   if (!roomQuizEditors[cleanRoom]) roomQuizEditors[cleanRoom] = new Set();
   if (!roomUserNames[cleanRoom]) roomUserNames[cleanRoom] = {};
+};
+
+const getLiveCallSockets = (cleanRoom) => {
+  if (!cleanRoom || !Array.isArray(callConnections[cleanRoom])) return [];
+  const live = [];
+  const seen = new Set();
+  for (const id of callConnections[cleanRoom]) {
+    if (!id || seen.has(id)) continue;
+    const activeSocket = io.sockets.sockets.get(id);
+    if (!activeSocket) continue;
+    seen.add(id);
+    live.push(id);
+  }
+  callConnections[cleanRoom] = live;
+  return live;
 };
 
 const getCleanRoomMembers = (cleanRoom) => {
@@ -289,6 +306,14 @@ const removeSocketFromRoom = (
     );
   }
 
+  let wasCallSocket = false;
+  if (Array.isArray(callConnections[cleanRoom])) {
+    wasCallSocket = callConnections[cleanRoom].includes(socket.id);
+    callConnections[cleanRoom] = callConnections[cleanRoom].filter(
+      (id) => id !== socket.id
+    );
+  }
+
   socket.leave(cleanRoom);
 
   const stillConnected = hasOtherActiveSocketInRoom(
@@ -316,8 +341,11 @@ const removeSocketFromRoom = (
     io.to(cleanRoom).emit("room-history", roomHistory[cleanRoom]);
   }
 
-  if (emitUserLeft) {
-    io.to(cleanRoom).emit("user-left", socket.id);
+  if (emitUserLeft && wasCallSocket) {
+    const remainingCallSockets = getLiveCallSockets(cleanRoom);
+    for (const peerId of remainingCallSockets) {
+      io.to(peerId).emit("user-left", socket.id);
+    }
   }
 
   emitRoomPresence(cleanRoom);
@@ -328,12 +356,15 @@ const removeSocketFromRoom = (
   if (socket.roomCode === cleanRoom) {
     socket.roomCode = null;
   }
+  if (socket.data?.isCallSocket) {
+    socket.data.isCallSocket = false;
+  }
 };
 
 io.on("connection", (socket) => {
   console.log("Client connected with id:", socket.id);
 
-  socket.on("join-room", async ({ roomCode, userId, userName, isCreator } = {}) => {
+  socket.on("join-room", async ({ roomCode, userId, userName, isCreator, isCallSocket } = {}) => {
     try {
       const cleanRoom = normalizeRoomCode(roomCode);
       if (!cleanRoom) return;
@@ -413,7 +444,23 @@ io.on("connection", (socket) => {
         });
       }
 
-      io.to(cleanRoom).emit("user-joined", socket.id, connections[cleanRoom]);
+      // Only notify active WebRTC call peers when a call socket joins (never SideBar/Board/etc.)
+      if (isCallSocket === true) {
+        socket.data.isCallSocket = true;
+        if (!callConnections[cleanRoom].includes(socket.id)) {
+          callConnections[cleanRoom].push(socket.id);
+        }
+        const liveCallSockets = getLiveCallSockets(cleanRoom);
+        const existingPeers = liveCallSockets.filter((id) => id !== socket.id);
+        console.log(
+          `[Call] ${socket.id} (${resolvedName || cleanUserId}) joined call in ${cleanRoom}. Existing peers:`,
+          existingPeers
+        );
+        for (const peerId of existingPeers) {
+          io.to(peerId).emit("user-joined", socket.id, liveCallSockets);
+        }
+      }
+
       io.to(cleanRoom).emit("room-history", roomHistory[cleanRoom]);
       emitRoomPresence(cleanRoom);
 
@@ -544,6 +591,16 @@ io.on("connection", (socket) => {
           (id) => !kickedSet.has(id)
         );
       }
+      const kickedCallSocketIds = [];
+      if (Array.isArray(callConnections[cleanRoom])) {
+        const kickedSet = new Set(kickedSocketIds);
+        for (const id of callConnections[cleanRoom]) {
+          if (kickedSet.has(id)) kickedCallSocketIds.push(id);
+        }
+        callConnections[cleanRoom] = callConnections[cleanRoom].filter(
+          (id) => !kickedSet.has(id)
+        );
+      }
       if (Array.isArray(rooms[cleanRoom])) {
         rooms[cleanRoom] = rooms[cleanRoom].filter((id) => id !== cleanTarget);
       }
@@ -554,8 +611,11 @@ io.on("connection", (socket) => {
         delete users[cleanTarget];
       }
 
-      for (const kickedId of kickedSocketIds) {
-        io.to(cleanRoom).emit("user-left", kickedId);
+      const remainingCallSockets = getLiveCallSockets(cleanRoom);
+      for (const kickedId of kickedCallSocketIds) {
+        for (const peerId of remainingCallSockets) {
+          io.to(peerId).emit("user-left", kickedId);
+        }
       }
 
       if (!roomHistory[cleanRoom]) roomHistory[cleanRoom] = [];
@@ -589,14 +649,43 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("signal", ({ roomCode, message, toId }) => {
+  socket.on("signal", ({ roomCode, to, toId, signal, message } = {}) => {
     try {
-      if (!message) return;
-      if (toId && toId !== socket.id) {
-        io.to(toId).emit("signal", socket.id, message);
-      } else if (roomCode) {
-        socket.to(normalizeRoomCode(roomCode)).emit("signal", socket.id, message);
+      const targetId = String(to || toId || "").trim();
+      const payload = signal || message;
+      if (!payload) {
+        console.warn(`[Signal] Dropped empty signal from ${socket.id}`);
+        return;
       }
+      if (!targetId) {
+        console.warn(`[Signal] Dropped signal from ${socket.id}: missing target 'to'`);
+        return;
+      }
+      if (targetId === socket.id) {
+        console.warn(`[Signal] Dropped self-targeted signal from ${socket.id}`);
+        return;
+      }
+
+      const targetSocket = io.sockets.sockets.get(targetId);
+      if (!targetSocket) {
+        console.warn(`[Signal] Target socket ${targetId} not connected (from ${socket.id})`);
+        return;
+      }
+
+      const cleanRoom = normalizeRoomCode(roomCode || socket.data?.roomCode);
+      const targetRoom = normalizeRoomCode(targetSocket.data?.roomCode);
+      if (cleanRoom && targetRoom && cleanRoom !== targetRoom) {
+        console.warn(
+          `[Signal] Room mismatch: ${socket.id} (${cleanRoom}) -> ${targetId} (${targetRoom})`
+        );
+        return;
+      }
+
+      const signalType = payload.type || (payload.candidate ? "ice" : "unknown");
+      console.log(
+        `[Signal] ${signalType} (${cleanRoom || "NO_ROOM"}): ${socket.id} -> ${targetId}`
+      );
+      io.to(targetId).emit("signal", { from: socket.id, signal: payload });
     } catch (error) {
       console.error("Error in signal:", error);
     }

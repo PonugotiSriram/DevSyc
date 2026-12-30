@@ -128,11 +128,8 @@ const RemoteVideoCard = ({ userId, stream }) => {
     if (!videoEl || !stream) return;
 
     const bindStream = () => {
-      videoEl.srcObject = null;
       videoEl.srcObject = stream;
-      videoEl
-        .play()
-        .catch((err) => console.warn("Remote video play warning:", err));
+      videoEl.play().catch(() => {});
     };
 
     bindStream();
