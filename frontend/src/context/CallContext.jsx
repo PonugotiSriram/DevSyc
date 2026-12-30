@@ -1,4 +1,4 @@
-﻿import React, { createContext, useContext, useRef, useState } from "react";
+﻿import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "react-toastify";
 import io from "socket.io-client";
@@ -35,6 +35,7 @@ export const CallProvider = ({ children }) => {
   const screenTrackRef = useRef(null);
   const stoppingScreenRef = useRef(false);
   const startingCallRef = useRef(false);
+  const inCallRef = useRef(false);
   const activeRoomRef = useRef("");
 
   const [isInCall, setIsInCall] = useState(false);
@@ -132,7 +133,7 @@ export const CallProvider = ({ children }) => {
   };
 
   const startCall = async () => {
-    if (isInCall || startingCallRef.current) return;
+    if (inCallRef.current || isInCall || startingCallRef.current) return;
     startingCallRef.current = true;
     const roomCode = normalizeRoomCode(localStorage.getItem("roomCode")) || "GLOBAL";
     activeRoomRef.current = roomCode;
@@ -156,7 +157,16 @@ export const CallProvider = ({ children }) => {
       cameraStreamRef.current = stream;
       setLocalStream(stream);
       setIsCameraOff(stream.getVideoTracks().length === 0);
+      inCallRef.current = true;
       setIsInCall(true);
+
+      // Ensure no previous call socket remains connected or lingers in callConnections
+      if (socketRef.current) {
+        console.log(`[WebRTC] Disconnecting previous call socket: ${socketRef.current.id}`);
+        socketRef.current.removeAllListeners();
+        socketRef.current.disconnect();
+        socketRef.current = null;
+      }
 
       const socket = io(BACKEND_URL, {
         transports: ["websocket", "polling"],
@@ -173,6 +183,15 @@ export const CallProvider = ({ children }) => {
           userName,
           isCallSocket: true,
         });
+      });
+
+      socket.on("disconnect", (reason) => {
+        setConnected(false);
+        console.warn(`[WebRTC] Call socket disconnected (${socket.id}):`, reason);
+      });
+
+      socket.on("connect_error", (err) => {
+        console.error("[WebRTC] Call socket connect_error:", err?.message || err);
       });
 
       socket.on("call:peers", (existingPeers) => {
@@ -395,8 +414,10 @@ export const CallProvider = ({ children }) => {
     remoteTrackSetsRef.current = {};
     stoppingScreenRef.current = false;
     startingCallRef.current = false;
+    inCallRef.current = false;
     activeRoomRef.current = "";
     if (socketRef.current) {
+      socketRef.current.removeAllListeners();
       socketRef.current.disconnect();
       socketRef.current = null;
     }
@@ -407,6 +428,14 @@ export const CallProvider = ({ children }) => {
     setRemoteStreams({});
     setScreenSharing(false);
   };
+
+  // Cleanup on provider unmount (prevents stale sockets in callConnections / StrictMode)
+  useEffect(() => {
+    return () => {
+      leaveCall();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const toggleMute = () => {
     if (!cameraStreamRef.current) return;
