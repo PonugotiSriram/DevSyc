@@ -408,7 +408,7 @@ io.on("connection", (socket) => {
         cleanRoom,
         cleanUserId,
         resolvedName || "(unresolved)",
-        { isCreator }
+        { isCreator, isCallSocket: isCallSocket === true }
       );
 
       if (!rooms[cleanRoom].includes(cleanUserId)) {
@@ -456,6 +456,7 @@ io.on("connection", (socket) => {
           `[Call] ${socket.id} (${resolvedName || cleanUserId}) joined call in ${cleanRoom}. Existing peers:`,
           existingPeers
         );
+        socket.emit("call:peers", existingPeers);
         for (const peerId of existingPeers) {
           io.to(peerId).emit("user-joined", socket.id, liveCallSockets);
         }

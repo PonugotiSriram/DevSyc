@@ -175,6 +175,13 @@ export const CallProvider = ({ children }) => {
         });
       });
 
+      socket.on("call:peers", (existingPeers) => {
+        console.log(
+          `[WebRTC] Existing call peers in ${roomCode}:`,
+          existingPeers
+        );
+      });
+
       socket.on("user-joined", async (joinedSocketId, callPeers) => {
         console.log("[WebRTC] user-joined:", joinedSocketId, "callPeers:", callPeers);
         if (!joinedSocketId || joinedSocketId === socket.id) return;
@@ -189,7 +196,10 @@ export const CallProvider = ({ children }) => {
         peerConnectionsRef.current[joinedSocketId] = pc;
 
         try {
-          const offer = await pc.createOffer();
+          const offer = await pc.createOffer({
+            offerToReceiveAudio: true,
+            offerToReceiveVideo: true,
+          });
           await pc.setLocalDescription(offer);
           console.log(`[WebRTC] Sending offer -> ${joinedSocketId}`);
           socket.emit("signal", {
@@ -300,6 +310,7 @@ export const CallProvider = ({ children }) => {
 
   const createPeerConnection = (remoteUserId, roomCode) => {
     const pc = new RTCPeerConnection(iceConfig);
+    let addedAudioTrack = false;
     let addedVideoTrack = false;
 
     if (cameraStreamRef.current) {
@@ -308,6 +319,9 @@ export const CallProvider = ({ children }) => {
           addedVideoTrack = true;
           const trackToAdd = screenTrackRef.current || track;
           pc.addTrack(trackToAdd, cameraStreamRef.current);
+        } else if (track.kind === "audio") {
+          addedAudioTrack = true;
+          pc.addTrack(track, cameraStreamRef.current);
         } else {
           pc.addTrack(track, cameraStreamRef.current);
         }
@@ -315,10 +329,21 @@ export const CallProvider = ({ children }) => {
     }
 
     if (!addedVideoTrack && screenTrackRef.current) {
+      addedVideoTrack = true;
       pc.addTrack(
         screenTrackRef.current,
         screenStreamRef.current || new MediaStream([screenTrackRef.current])
       );
+    }
+
+    // Ensure peers with no local audio/video track (camera off / audio-only) still negotiate receiving both
+    if (!addedAudioTrack) {
+      console.log(`[WebRTC] No local audio track; adding recv/send audio transceiver for ${remoteUserId}`);
+      pc.addTransceiver("audio", { direction: "sendrecv" });
+    }
+    if (!addedVideoTrack) {
+      console.log(`[WebRTC] No local video track; adding recv/send video transceiver for ${remoteUserId}`);
+      pc.addTransceiver("video", { direction: "sendrecv" });
     }
 
     pc.onicecandidate = (event) => {
@@ -424,12 +449,40 @@ export const CallProvider = ({ children }) => {
           try {
             const sender = getVideoSender(pc);
             if (sender) {
-              console.log(`[WebRTC] Replacing video track with screenTrack -> ${peerId}`);
+              const transceiver = pc
+                .getTransceivers()
+                .find((t) => t.sender === sender);
+              const needsRenegotiation =
+                !sender.track ||
+                (transceiver &&
+                  transceiver.currentDirection !== "sendrecv" &&
+                  transceiver.currentDirection !== "sendonly");
+              if (transceiver) {
+                transceiver.direction = "sendrecv";
+              }
+              console.log(
+                `[WebRTC] Replacing video track with screenTrack -> ${peerId} (renegotiate=${needsRenegotiation})`
+              );
               await sender.replaceTrack(screenTrack);
+              if (needsRenegotiation) {
+                const offer = await pc.createOffer({
+                  offerToReceiveAudio: true,
+                  offerToReceiveVideo: true,
+                });
+                await pc.setLocalDescription(offer);
+                socketRef.current?.emit("signal", {
+                  roomCode,
+                  to: peerId,
+                  signal: offer,
+                });
+              }
             } else {
               console.log(`[WebRTC] No video sender; adding screenTrack & renegotiating -> ${peerId}`);
               pc.addTrack(screenTrack, screenStream);
-              const offer = await pc.createOffer();
+              const offer = await pc.createOffer({
+                offerToReceiveAudio: true,
+                offerToReceiveVideo: true,
+              });
               await pc.setLocalDescription(offer);
               socketRef.current?.emit("signal", {
                 roomCode,
