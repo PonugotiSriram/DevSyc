@@ -26,15 +26,34 @@ const DIFFICULTY_STYLES = {
   Hard: "bg-rose-500/15 text-rose-400 border-rose-500/30",
 };
 
-const socket = io.connect(BACKEND_URL);
+const normalizeRoomCode = (value) =>
+  String(value || "").trim().toUpperCase();
+
 // --- Main Component ---
 const CodeCollab = () => {
-  const roomCode = localStorage.getItem("roomCode");
-  const client = localStorage.getItem("userId");
+  const nav = useNavigate();
+  const socketRef = useRef(null);
+  const rawRoomCode = localStorage.getItem("roomCode");
+  const roomCode = normalizeRoomCode(rawRoomCode);
+  const currentUserId = (
+    localStorage.getItem("userId") ||
+    localStorage.getItem("userName") ||
+    (localStorage.getItem("email") || "").split("@")[0] ||
+    ""
+  ).trim();
+  const currentUserName = (
+    localStorage.getItem("userName") ||
+    currentUserId ||
+    (localStorage.getItem("email") || "").split("@")[0] ||
+    "User"
+  ).trim();
+  const client = currentUserId;
   const [roomMembers, setRoomMembers] = useState([]);
+  const [hostId, setHostId] = useState(null);
+  const [quizEditors, setQuizEditors] = useState([]);
+  const [memberNames, setMemberNames] = useState({});
   const [showMembers, setShowMembers] = useState(false);
   const membersPopoverRef = useRef(null);
-  const currentUserName = localStorage.getItem("userName") || (localStorage.getItem("email") || "user").split("@")[0];
 
   useEffect(() => {
     const handleOutsideClick = (event) => {
@@ -49,40 +68,6 @@ const CodeCollab = () => {
     return () => document.removeEventListener("mousedown", handleOutsideClick);
   }, []);
 
-  useEffect(() => {
-    if (roomCode && socket) {
-      const normalizedRoom = roomCode.trim().toUpperCase();
-      const join = () => {
-        socket.emit("join-room", {
-          roomCode: normalizedRoom,
-          userId: currentUserName,
-          userName: currentUserName,
-        });
-      };
-
-      const handleMembers = (list) => {
-        if (Array.isArray(list) && list.length > 0) {
-          setRoomMembers(Array.from(new Set(list.filter(Boolean))));
-        } else {
-          setRoomMembers([currentUserName]);
-        }
-      };
-
-      socket.on("active-room-members", handleMembers);
-      socket.on("connect", join);
-      setRoomMembers([currentUserName]);
-      if (socket.connected) {
-        join();
-      }
-
-      return () => {
-        socket.off("active-room-members", handleMembers);
-        socket.off("connect", join);
-      };
-    }
-  }, [roomCode, currentUserName]);
-
-  const nav = useNavigate();
   const editorRef = useRef(null);
   const isRemoteUpdateRef = useRef(false);
   const lastRemoteValueRef = useRef(null);
@@ -94,9 +79,38 @@ const CodeCollab = () => {
   const [leave, setLeave] = useState(false);
 
   const leaveRoom = () => {
-    socket.emit("leave-room", { code: roomCode, client });
+    socketRef.current?.emit("leave-room", {
+      roomCode,
+      code: roomCode,
+      userId: currentUserId,
+      client: currentUserId,
+    });
     localStorage.removeItem("roomCode");
+    if (normalizeRoomCode(localStorage.getItem("hostRoomCode")) === roomCode) {
+      localStorage.removeItem("hostRoomCode");
+    }
     setLeave(true);
+  };
+
+  const handleGrantQuiz = (targetUserId) => {
+    socketRef.current?.emit("quiz:grant-permission", {
+      roomCode,
+      targetUserId,
+    });
+  };
+
+  const handleRevokeQuiz = (targetUserId) => {
+    socketRef.current?.emit("quiz:revoke-permission", {
+      roomCode,
+      targetUserId,
+    });
+  };
+
+  const handleKickMember = (targetUserId) => {
+    socketRef.current?.emit("room:kick-member", {
+      roomCode,
+      targetUserId,
+    });
   };
 
   useEffect(() => {
@@ -104,9 +118,66 @@ const CodeCollab = () => {
 
     if (!roomCode || !client) {
       toast.error("You are not in a collaboration room. Redirecting...");
-      setTimeout(() => nav("/"), 2000);
-      return;
+      const timer = setTimeout(() => nav("/"), 2000);
+      return () => clearTimeout(timer);
     }
+
+    const socket = io(BACKEND_URL, {
+      transports: ["websocket", "polling"],
+      secure: BACKEND_URL.startsWith("https"),
+      reconnection: true,
+    });
+    socketRef.current = socket;
+
+    const isKnownHost =
+      normalizeRoomCode(localStorage.getItem("hostRoomCode")) === roomCode;
+
+    const join = () => {
+      socket.emit("join-room", {
+        roomCode,
+        userId: currentUserId,
+        userName: currentUserName,
+        isCreator: isKnownHost,
+      });
+    };
+
+    const handleMembers = (list) => {
+      if (Array.isArray(list) && list.length > 0) {
+        setRoomMembers(
+          Array.from(new Set(list.filter(Boolean).map((m) => String(m).trim())))
+        );
+      } else {
+        setRoomMembers([currentUserId]);
+      }
+    };
+
+    const handleRoomMeta = (meta = {}) => {
+      if (meta.roomCode && normalizeRoomCode(meta.roomCode) !== roomCode) {
+        return;
+      }
+      if ("hostId" in meta) {
+        setHostId(meta.hostId || null);
+      }
+      if (Array.isArray(meta.quizEditors)) {
+        setQuizEditors(meta.quizEditors);
+      }
+      if (meta.memberNames && typeof meta.memberNames === "object") {
+        setMemberNames(meta.memberNames);
+      }
+    };
+
+    const handleKicked = (payload = {}) => {
+      toast.error("You were removed from the room by the host");
+      const kickedRoom = normalizeRoomCode(payload.roomCode || roomCode);
+      localStorage.removeItem("roomCode");
+      if (
+        normalizeRoomCode(localStorage.getItem("hostRoomCode")) === kickedRoom
+      ) {
+        localStorage.removeItem("hostRoomCode");
+      }
+      socket.disconnect();
+      nav("/dashboard");
+    };
 
     const handleRemoteEditor = (payload) => {
       if (payload && typeof payload === "object" && payload.senderId === socket.id) {
@@ -128,14 +199,31 @@ const CodeCollab = () => {
       toast.info(`${leavingClient} left room ${code}`);
     };
 
+    socket.on("active-room-members", handleMembers);
+    socket.on("room-meta", handleRoomMeta);
+    socket.on("room:kicked", handleKicked);
     socket.on("editor", handleRemoteEditor);
     socket.on("leave-room", handleLeaveRoom);
+    socket.on("connect", join);
+
+    setRoomMembers([currentUserId]);
+    if (socket.connected) {
+      join();
+    }
 
     return () => {
+      socket.off("active-room-members", handleMembers);
+      socket.off("room-meta", handleRoomMeta);
+      socket.off("room:kicked", handleKicked);
       socket.off("editor", handleRemoteEditor);
       socket.off("leave-room", handleLeaveRoom);
+      socket.off("connect", join);
+      socket.disconnect();
+      if (socketRef.current === socket) {
+        socketRef.current = null;
+      }
     };
-  }, [roomCode, client, nav]);
+  }, [roomCode, client, currentUserId, currentUserName, nav]);
 
   const onMount = (editor) => {
     editorRef.current = editor;
@@ -145,7 +233,7 @@ const CodeCollab = () => {
   const handleEditor = useCallback(
     debounce((newValue) => {
       if (!roomCode) return;
-      socket.emit("editor", { change: newValue, code: roomCode });
+      socketRef.current?.emit("editor", { change: newValue, code: roomCode });
     }, 500),
     [roomCode]
   );
@@ -178,7 +266,7 @@ const CodeCollab = () => {
     handleEditor.cancel();
     setValue(resetValue);
     if (roomCode) {
-      socket.emit("editor", { change: resetValue, code: roomCode });
+      socketRef.current?.emit("editor", { change: resetValue, code: roomCode });
     }
   };
 
@@ -349,10 +437,20 @@ const CodeCollab = () => {
                   </span>
                 </button>
                 {showMembers && (
-                  <div className="absolute right-0 top-full mt-2 z-50 w-72">
+                  <div className="absolute right-0 top-full mt-2 z-50 w-80">
                     <ActiveMembers
                       members={roomMembers}
-                      currentUser={currentUserName}
+                      currentUser={currentUserId}
+                      hostId={hostId}
+                      quizEditors={quizEditors}
+                      memberNames={{
+                        ...memberNames,
+                        [currentUserId]:
+                          memberNames[currentUserId] || currentUserName,
+                      }}
+                      onGrantQuiz={handleGrantQuiz}
+                      onRevokeQuiz={handleRevokeQuiz}
+                      onKickMember={handleKickMember}
                     />
                   </div>
                 )}

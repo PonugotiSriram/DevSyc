@@ -6,33 +6,46 @@ export function RoomEntry({ onRoomJoin }) {
     .toUpperCase();
   const [tab, setTab] = useState(existingCode ? "join" : "create"); // "join" | "create"
   const [roomCode, setRoomCode] = useState(existingCode);
-  const [userName, setUserName] = useState(localStorage.getItem("userId") || "");
+  const [userName, setUserName] = useState(
+    localStorage.getItem("userName") || localStorage.getItem("userId") || ""
+  );
   const [error, setError] = useState("");
 
   const mkId = () => Math.random().toString(36).substring(2, 10);
 
   const resolveUserId = () => {
-    const typedName = userName.trim();
-    if (typedName) return typedName;
     const existingUserId = (localStorage.getItem("userId") || "").trim();
-    return existingUserId || mkId();
+    const typedName = userName.trim();
+    if (existingUserId) return existingUserId;
+    if (typedName) return typedName;
+    return mkId();
   };
 
   const handleCreate = () => {
-    if (!userName.trim()) { setError("Please enter your name."); return; }
+    const typedName = userName.trim();
+    if (!typedName) { setError("Please enter your name."); return; }
     const code = Math.random().toString(36).substring(2, 8).toUpperCase();
     const userId = resolveUserId();
     localStorage.setItem("role", "admin");
-    onRoomJoin(code, userId);
+    localStorage.setItem("hostRoomCode", code);
+    localStorage.setItem("userName", typedName);
+    localStorage.setItem("userId", userId);
+    onRoomJoin(code, userId, true);
   };
 
   const handleJoin = () => {
     const normalizedCode = roomCode.trim().toUpperCase();
+    const typedName = userName.trim();
     if (!normalizedCode) { setError("Please enter a room code."); return; }
-    if (!userName.trim()) { setError("Please enter your name."); return; }
+    if (!typedName) { setError("Please enter your name."); return; }
     const userId = resolveUserId();
-    localStorage.setItem("role", "participant");
-    onRoomJoin(normalizedCode, userId);
+    const isKnownHost =
+      (localStorage.getItem("hostRoomCode") || "").trim().toUpperCase() ===
+      normalizedCode;
+    localStorage.setItem("role", isKnownHost ? "admin" : "participant");
+    localStorage.setItem("userName", typedName);
+    localStorage.setItem("userId", userId);
+    onRoomJoin(normalizedCode, userId, isKnownHost);
   };
 
   return (

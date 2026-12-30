@@ -28,11 +28,27 @@ const VideoCall = () => {
   }, [isInCall]);
 
   useEffect(() => {
-    if (localVideoRef.current && localStream) {
-      localVideoRef.current.srcObject = localStream;
-      localVideoRef.current.play().catch((err) => console.warn("Local video play warning:", err));
-    }
-  }, [localStream]);
+    const videoEl = localVideoRef.current;
+    if (!videoEl || !localStream) return;
+
+    const attach = () => {
+      if (videoEl.srcObject !== localStream) {
+        videoEl.srcObject = localStream;
+      }
+      videoEl
+        .play()
+        .catch((err) => console.warn("Local video play warning:", err));
+    };
+
+    attach();
+    localStream.addEventListener("addtrack", attach);
+    localStream.addEventListener("removetrack", attach);
+
+    return () => {
+      localStream.removeEventListener("addtrack", attach);
+      localStream.removeEventListener("removetrack", attach);
+    };
+  }, [localStream, screenSharing]);
 
   return (
     <div className="text-center min-h-screen bg-black text-white p-6">
@@ -40,14 +56,16 @@ const VideoCall = () => {
 
       <div className="flex justify-center gap-5 flex-wrap">
         <div>
-          <h4 className="text-lg font-medium mb-2">You</h4>
+          <h4 className="text-lg font-medium mb-2">
+            {screenSharing ? "You (Sharing Screen)" : "You"}
+          </h4>
           <video
             ref={localVideoRef}
             autoPlay
             muted
             playsInline
             className={`w-[300px] h-[225px] object-cover rounded-lg border-4 border-green-500 shadow-lg ${
-              isCameraOff ? "opacity-30" : "opacity-100"
+              isCameraOff && !screenSharing ? "opacity-30" : "opacity-100"
             }`}
           />
         </div>
@@ -78,7 +96,11 @@ const VideoCall = () => {
 
         <button
           onClick={toggleScreenShare}
-          className="px-4 py-2 bg-purple-600 text-white rounded hover:bg-purple-700"
+          className={`px-4 py-2 text-white rounded transition-colors ${
+            screenSharing
+              ? "bg-amber-600 hover:bg-amber-700"
+              : "bg-purple-600 hover:bg-purple-700"
+          }`}
         >
           {screenSharing ? "Stop Sharing" : "Share Screen"}
         </button>
@@ -102,10 +124,25 @@ const RemoteVideoCard = ({ userId, stream }) => {
   const videoRef = useRef(null);
 
   useEffect(() => {
-    if (videoRef.current && stream) {
-      videoRef.current.srcObject = stream;
-      videoRef.current.play().catch((err) => console.warn("Remote video play warning:", err));
-    }
+    const videoEl = videoRef.current;
+    if (!videoEl || !stream) return;
+
+    const bindStream = () => {
+      videoEl.srcObject = null;
+      videoEl.srcObject = stream;
+      videoEl
+        .play()
+        .catch((err) => console.warn("Remote video play warning:", err));
+    };
+
+    bindStream();
+    stream.addEventListener("addtrack", bindStream);
+    stream.addEventListener("removetrack", bindStream);
+
+    return () => {
+      stream.removeEventListener("addtrack", bindStream);
+      stream.removeEventListener("removetrack", bindStream);
+    };
   }, [stream]);
 
   return (

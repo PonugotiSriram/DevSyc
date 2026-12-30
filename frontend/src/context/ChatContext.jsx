@@ -11,8 +11,17 @@ export const ChatProvider = ({ children }) => {
   const socketRef = useRef(null);
   const location = useLocation();
 
-  const roomCode = localStorage.getItem("roomCode") || "GLOBAL";
-  const user = localStorage.getItem("userName") || "User";
+  const roomCode = (localStorage.getItem("roomCode") || "GLOBAL").trim().toUpperCase();
+  const user = (
+    localStorage.getItem("userName") ||
+    localStorage.getItem("userId") ||
+    "User"
+  ).trim();
+  const userId = (
+    localStorage.getItem("userId") ||
+    localStorage.getItem("userName") ||
+    "User"
+  ).trim();
 
   useEffect(() => {
     socketRef.current = io(SERVER_URL, {
@@ -23,7 +32,8 @@ export const ChatProvider = ({ children }) => {
     socketRef.current.on("connect", () => {
       socketRef.current.emit("join-room", {
         roomCode,
-        userId: socketRef.current.id,
+        userId: userId || socketRef.current.id,
+        userName: user,
       });
     });
 

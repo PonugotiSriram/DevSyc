@@ -144,16 +144,31 @@ const JoinCreate = () => {
 
   const handleJoin = async (e) => {
     e.preventDefault();
-    if (!roomCode) return toast.error("Please enter a room code.");
+    const normalizedCode = roomCode.trim().toUpperCase();
+    if (!normalizedCode) return toast.error("Please enter a room code.");
     try {
-      // This logic should ideally be handled by a state management library like Zustand/Redux
-      // For now, we'll assume a successful API call
+      const uid = (
+        localStorage.getItem("userId") ||
+        localStorage.getItem("userName") ||
+        ""
+      ).trim();
+      const uname = (
+        localStorage.getItem("userName") ||
+        uid
+      ).trim();
+      const isKnownHost =
+        (localStorage.getItem("hostRoomCode") || "").trim().toUpperCase() ===
+        normalizedCode;
+      localStorage.setItem("roomCode", normalizedCode);
+      localStorage.setItem("role", isKnownHost ? "admin" : "participant");
+      setRoomCode(normalizedCode);
       socket.emit("join-room", {
-        roomCode,
-        userId: localStorage.getItem("userId"),
+        roomCode: normalizedCode,
+        userId: uid,
+        userName: uname,
+        isCreator: isKnownHost,
       });
-      localStorage.setItem("roomCode", roomCode);
-      toast.success(`Successfully joined room: ${roomCode}`);
+      toast.success(`Successfully joined room: ${normalizedCode}`);
     } catch (error) {
       toast.error("Failed to join room. Please check the code.");
     }
@@ -161,17 +176,28 @@ const JoinCreate = () => {
 
   const handleCreate = async (e) => {
     e.preventDefault();
-    // This logic should be handled by a state management library
-    // Simulating room creation
     const newRoomCode = Math.random()
       .toString(36)
       .substring(2, 8)
       .toUpperCase();
+    const uid = (
+      localStorage.getItem("userId") ||
+      localStorage.getItem("userName") ||
+      ""
+    ).trim();
+    const uname = (
+      localStorage.getItem("userName") ||
+      uid
+    ).trim();
     setRoomCode(newRoomCode);
     localStorage.setItem("roomCode", newRoomCode);
+    localStorage.setItem("role", "admin");
+    localStorage.setItem("hostRoomCode", newRoomCode);
     socket.emit("join-room", {
       roomCode: newRoomCode,
-      userId: localStorage.getItem("userId"),
+      userId: uid,
+      userName: uname,
+      isCreator: true,
     });
     toast.success(`Created and joined new room: ${newRoomCode}`);
     handleCopy(newRoomCode);

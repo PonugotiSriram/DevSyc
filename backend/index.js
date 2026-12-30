@@ -41,6 +41,9 @@ let timeOnline = {};
 let connections = {};
 let roomHistory = {};
 let boardRecords = {};
+let roomHosts = {};
+let roomQuizEditors = {};
+let roomUserNames = {};
 
 const BOARD_RECORD_TYPE_ORDER = {
   document: 0,
@@ -128,10 +131,85 @@ app.use("/", roomRoutes);
 const normalizeRoomCode = (value) =>
   typeof value === "string" ? value.trim().toUpperCase() : "";
 
+const ensureRoomState = (cleanRoom) => {
+  if (!rooms[cleanRoom]) rooms[cleanRoom] = [];
+  if (!connections[cleanRoom]) connections[cleanRoom] = [];
+  if (!roomQuizEditors[cleanRoom]) roomQuizEditors[cleanRoom] = new Set();
+  if (!roomUserNames[cleanRoom]) roomUserNames[cleanRoom] = {};
+};
+
+const getCleanRoomMembers = (cleanRoom) => {
+  if (!cleanRoom) return [];
+
+  // Prune disconnected/stale socket IDs from connections[cleanRoom]
+  if (Array.isArray(connections[cleanRoom])) {
+    const liveSocketIds = [];
+    const seenSocketIds = new Set();
+    const activeSocketUserIds = [];
+
+    for (const id of connections[cleanRoom]) {
+      if (!id || seenSocketIds.has(id)) continue;
+      const activeSocket = io.sockets.sockets.get(id);
+      if (!activeSocket) continue;
+      seenSocketIds.add(id);
+      liveSocketIds.push(id);
+      const uid = String(
+        activeSocket.data?.userId || activeSocket.userId || ""
+      ).trim();
+      if (uid) activeSocketUserIds.push(uid);
+    }
+
+    connections[cleanRoom] = liveSocketIds;
+
+    // Rebuild rooms[cleanRoom] from active sockets so stale/duplicate entries never linger
+    const uniqueMembers = Array.from(new Set(activeSocketUserIds));
+    rooms[cleanRoom] = uniqueMembers;
+    return uniqueMembers;
+  }
+
+  const rawMembers = Array.isArray(rooms[cleanRoom]) ? rooms[cleanRoom] : [];
+  const uniqueMembers = Array.from(
+    new Set(
+      rawMembers
+        .filter(Boolean)
+        .map((id) => String(id).trim())
+        .filter(Boolean)
+    )
+  );
+  rooms[cleanRoom] = uniqueMembers;
+  return uniqueMembers;
+};
+
+const getRoomMetaPayload = (roomCode) => {
+  const cleanRoom = normalizeRoomCode(roomCode);
+  const editors = roomQuizEditors[cleanRoom];
+  const memberNames = {};
+  const members = rooms[cleanRoom] || [];
+  const namesMap = roomUserNames[cleanRoom] || {};
+  for (const memberId of members) {
+    memberNames[memberId] = namesMap[memberId] || memberId;
+  }
+  return {
+    roomCode: cleanRoom,
+    hostId: roomHosts[cleanRoom] || null,
+    quizEditors: editors ? Array.from(editors) : [],
+    memberNames,
+  };
+};
+
+const emitRoomMeta = (roomCode) => {
+  const cleanRoom = normalizeRoomCode(roomCode);
+  if (!cleanRoom) return;
+  io.to(cleanRoom).emit("room-meta", getRoomMetaPayload(cleanRoom));
+};
+
 const emitRoomPresence = (roomCode) => {
-  const members = rooms[roomCode] || [];
-  io.to(roomCode).emit("room-users", members.length);
-  io.to(roomCode).emit("active-room-members", members);
+  const cleanRoom = normalizeRoomCode(roomCode);
+  if (!cleanRoom) return;
+  const members = getCleanRoomMembers(cleanRoom);
+  io.to(cleanRoom).emit("room-users", members.length);
+  io.to(cleanRoom).emit("active-room-members", members);
+  emitRoomMeta(cleanRoom);
 };
 
 const hasOtherActiveSocketInRoom = (roomCode, userId, excludeSocketId) => {
@@ -213,27 +291,42 @@ const removeSocketFromRoom = (
 io.on("connection", (socket) => {
   console.log("Client connected with id:", socket.id);
 
-  socket.on("join-room", async ({ roomCode, userId, userName } = {}) => {
+  socket.on("join-room", async ({ roomCode, userId, userName, isCreator } = {}) => {
     try {
       const cleanRoom = normalizeRoomCode(roomCode);
       if (!cleanRoom) return;
 
       const cleanUserId = String(userId || userName || socket.id).trim();
+      const cleanUserName = String(userName || userId || cleanUserId).trim();
       socket.data.roomCode = cleanRoom;
       socket.data.userId = cleanUserId;
+      socket.data.userName = cleanUserName;
       socket.userId = cleanUserId;
       socket.roomCode = cleanRoom;
       socket.join(cleanRoom);
 
-      console.log("Join-room payload:", cleanRoom, cleanUserId);
+      console.log("Join-room payload:", cleanRoom, cleanUserId, cleanUserName, { isCreator });
 
-      if (!rooms[cleanRoom]) rooms[cleanRoom] = [];
+      ensureRoomState(cleanRoom);
+
       if (!rooms[cleanRoom].includes(cleanUserId)) {
         rooms[cleanRoom].push(cleanUserId);
       }
       users[cleanUserId] = cleanRoom;
 
-      if (!connections[cleanRoom]) connections[cleanRoom] = [];
+      // Save best available display name for this userId
+      if (
+        !roomUserNames[cleanRoom][cleanUserId] ||
+        (cleanUserName && cleanUserName !== cleanUserId)
+      ) {
+        roomUserNames[cleanRoom][cleanUserId] = cleanUserName;
+      }
+
+      // First user to join/create becomes host, or explicit creator claims host
+      if (isCreator === true || !roomHosts[cleanRoom]) {
+        roomHosts[cleanRoom] = cleanUserId;
+      }
+
       if (!connections[cleanRoom].includes(socket.id)) {
         connections[cleanRoom].push(socket.id);
       }
@@ -261,7 +354,7 @@ io.on("connection", (socket) => {
       io.to(cleanRoom).emit("room-history", roomHistory[cleanRoom]);
       emitRoomPresence(cleanRoom);
 
-      console.log(`User ${cleanUserId} joined room ${cleanRoom}`);
+      console.log(`User ${cleanUserId} (${cleanUserName}) joined room ${cleanRoom}`);
       try {
         const foundChat = await chatHistory.findOne({ roomId: cleanRoom });
         if (foundChat && foundChat.chats) {
@@ -279,11 +372,152 @@ io.on("connection", (socket) => {
       console.error("Error in join-room:", error);
     }
   });
+
+  socket.on("quiz:grant-permission", ({ roomCode, targetUserId } = {}) => {
+    try {
+      const cleanRoom = normalizeRoomCode(roomCode || socket.data?.roomCode);
+      const cleanTarget = String(targetUserId || "").trim();
+      const requesterId = String(
+        socket.data?.userId || socket.userId || ""
+      ).trim();
+
+      if (!cleanRoom || !cleanTarget) return;
+      if (!roomHosts[cleanRoom] || requesterId !== roomHosts[cleanRoom]) {
+        console.warn(
+          `Unauthorized quiz:grant-permission by ${requesterId} in ${cleanRoom}`
+        );
+        return;
+      }
+
+      ensureRoomState(cleanRoom);
+      roomQuizEditors[cleanRoom].add(cleanTarget);
+      emitRoomMeta(cleanRoom);
+      console.log(
+        `Host ${requesterId} granted quiz permission to ${cleanTarget} in ${cleanRoom}`
+      );
+    } catch (error) {
+      console.error("Error in quiz:grant-permission:", error);
+    }
+  });
+
+  socket.on("quiz:revoke-permission", ({ roomCode, targetUserId } = {}) => {
+    try {
+      const cleanRoom = normalizeRoomCode(roomCode || socket.data?.roomCode);
+      const cleanTarget = String(targetUserId || "").trim();
+      const requesterId = String(
+        socket.data?.userId || socket.userId || ""
+      ).trim();
+
+      if (!cleanRoom || !cleanTarget) return;
+      if (!roomHosts[cleanRoom] || requesterId !== roomHosts[cleanRoom]) {
+        console.warn(
+          `Unauthorized quiz:revoke-permission by ${requesterId} in ${cleanRoom}`
+        );
+        return;
+      }
+
+      ensureRoomState(cleanRoom);
+      roomQuizEditors[cleanRoom].delete(cleanTarget);
+      emitRoomMeta(cleanRoom);
+      console.log(
+        `Host ${requesterId} revoked quiz permission from ${cleanTarget} in ${cleanRoom}`
+      );
+    } catch (error) {
+      console.error("Error in quiz:revoke-permission:", error);
+    }
+  });
+
+  socket.on("room:kick-member", ({ roomCode, targetUserId } = {}) => {
+    try {
+      const cleanRoom = normalizeRoomCode(roomCode || socket.data?.roomCode);
+      const cleanTarget = String(targetUserId || "").trim();
+      const requesterId = String(
+        socket.data?.userId || socket.userId || ""
+      ).trim();
+
+      if (!cleanRoom || !cleanTarget) return;
+      if (!roomHosts[cleanRoom] || requesterId !== roomHosts[cleanRoom]) {
+        console.warn(
+          `Unauthorized room:kick-member by ${requesterId} in ${cleanRoom}`
+        );
+        return;
+      }
+      if (cleanTarget === roomHosts[cleanRoom]) return;
+
+      const candidateIds = new Set(connections[cleanRoom] || []);
+      const adapterRoom = io.sockets.adapter.rooms.get(cleanRoom);
+      if (adapterRoom) {
+        for (const id of adapterRoom) {
+          candidateIds.add(id);
+        }
+      }
+
+      const kickedSocketIds = [];
+      for (const id of candidateIds) {
+        const targetSocket = io.sockets.sockets.get(id);
+        if (!targetSocket) continue;
+        const targetUid = String(
+          targetSocket.data?.userId || targetSocket.userId || ""
+        ).trim();
+        if (targetUid === cleanTarget) {
+          kickedSocketIds.push(id);
+          targetSocket.emit("room:kicked", {
+            roomCode: cleanRoom,
+            reason: "Removed by host",
+          });
+          targetSocket.leave(cleanRoom);
+          if (targetSocket.data?.roomCode === cleanRoom) {
+            targetSocket.data.roomCode = null;
+          }
+          if (targetSocket.roomCode === cleanRoom) {
+            targetSocket.roomCode = null;
+          }
+        }
+      }
+
+      if (Array.isArray(connections[cleanRoom])) {
+        const kickedSet = new Set(kickedSocketIds);
+        connections[cleanRoom] = connections[cleanRoom].filter(
+          (id) => !kickedSet.has(id)
+        );
+      }
+      if (Array.isArray(rooms[cleanRoom])) {
+        rooms[cleanRoom] = rooms[cleanRoom].filter((id) => id !== cleanTarget);
+      }
+      if (roomQuizEditors[cleanRoom]) {
+        roomQuizEditors[cleanRoom].delete(cleanTarget);
+      }
+      if (users[cleanTarget] === cleanRoom) {
+        delete users[cleanTarget];
+      }
+
+      for (const kickedId of kickedSocketIds) {
+        io.to(cleanRoom).emit("user-left", kickedId);
+      }
+
+      if (!roomHistory[cleanRoom]) roomHistory[cleanRoom] = [];
+      roomHistory[cleanRoom].push({
+        userId: cleanTarget,
+        action: "kicked",
+        time: new Date().toISOString(),
+        roomCode: cleanRoom,
+      });
+      io.to(cleanRoom).emit("room-history", roomHistory[cleanRoom]);
+
+      emitRoomPresence(cleanRoom);
+      console.log(
+        `Host ${requesterId} kicked ${cleanTarget} (${kickedSocketIds.length} sockets) from ${cleanRoom}`
+      );
+    } catch (error) {
+      console.error("Error in room:kick-member:", error);
+    }
+  });
   socket.on("get-room-history", ({ roomCode, userId }) => {
     try {
-      console.log(`Sending room history for ${roomCode} to ${userId}`);
-      if (roomHistory[roomCode]) {
-        socket.emit("room-history", roomHistory[roomCode]); // Renamed
+      const cleanRoom = normalizeRoomCode(roomCode);
+      console.log(`Sending room history for ${cleanRoom} to ${userId}`);
+      if (roomHistory[cleanRoom]) {
+        socket.emit("room-history", roomHistory[cleanRoom]); // Renamed
       } else {
         socket.emit("room-history", []);
       }
@@ -298,7 +532,7 @@ io.on("connection", (socket) => {
       if (toId && toId !== socket.id) {
         io.to(toId).emit("signal", socket.id, message);
       } else if (roomCode) {
-        socket.to(roomCode).emit("signal", socket.id, message);
+        socket.to(normalizeRoomCode(roomCode)).emit("signal", socket.id, message);
       }
     } catch (error) {
       console.error("Error in signal:", error);
@@ -318,8 +552,9 @@ io.on("connection", (socket) => {
 
   socket.on("editor", ({ change, code }) => {
     try {
-      if (!code || typeof change !== "string") return;
-      socket.to(code).emit("editor", change);
+      const cleanRoom = normalizeRoomCode(code);
+      if (!cleanRoom || typeof change !== "string") return;
+      socket.to(cleanRoom).emit("editor", change);
     } catch (error) {
       console.error("Error in editor:", error);
     }
@@ -327,11 +562,12 @@ io.on("connection", (socket) => {
 
   socket.on("board:request-state", ({ roomCode } = {}) => {
     try {
-      const cleanRoom = typeof roomCode === "string" ? roomCode.trim() : "";
+      const cleanRoom = normalizeRoomCode(roomCode);
       if (!cleanRoom) return;
       if (!socket.rooms.has(cleanRoom)) {
         socket.join(cleanRoom);
         socket.roomCode = cleanRoom;
+        socket.data.roomCode = cleanRoom;
       }
       const initialized = Object.prototype.hasOwnProperty.call(
         boardRecords,
@@ -352,7 +588,7 @@ io.on("connection", (socket) => {
 
   socket.on("board:update", ({ roomCode, changes } = {}) => {
     try {
-      const cleanRoom = typeof roomCode === "string" ? roomCode.trim() : "";
+      const cleanRoom = normalizeRoomCode(roomCode);
       if (!cleanRoom) return;
       const sanitized = applyBoardChanges(cleanRoom, changes);
       if (!sanitized) return;
@@ -368,7 +604,7 @@ io.on("connection", (socket) => {
 
   socket.on("board:clear", ({ roomCode } = {}) => {
     try {
-      const cleanRoom = typeof roomCode === "string" ? roomCode.trim() : "";
+      const cleanRoom = normalizeRoomCode(roomCode);
       if (!cleanRoom) return;
       const roomState = boardRecords[cleanRoom];
       if (roomState) {
@@ -391,7 +627,9 @@ io.on("connection", (socket) => {
 
   socket.on("text-message", async ({ message, client, code }) => {
   try {
-    console.log("Incoming message:", message, "from", client, "to room:", code);
+    const cleanRoom = normalizeRoomCode(code);
+    if (!cleanRoom) return;
+    console.log("Incoming message:", message, "from", client, "to room:", cleanRoom);
 
     const msgPayload = {
       message,
@@ -399,11 +637,11 @@ io.on("connection", (socket) => {
       timestamp: new Date().toISOString(),
     };
 
-    io.to(code).emit("text-message", msgPayload);
+    io.to(cleanRoom).emit("text-message", msgPayload);
 
-    let foundRoom = await chatHistory.findOne({ roomId: code });
+    let foundRoom = await chatHistory.findOne({ roomId: cleanRoom });
     if (!foundRoom) {
-      foundRoom = new chatHistory({ roomId: code, users: [client], chats: [] });
+      foundRoom = new chatHistory({ roomId: cleanRoom, users: [client], chats: [] });
     }
 
     foundRoom.chats.push({
@@ -414,7 +652,7 @@ io.on("connection", (socket) => {
     });
 
     await foundRoom.save();
-    console.log("Message saved to DB for room:", code);
+    console.log("Message saved to DB for room:", cleanRoom);
   } catch (error) {
     console.error("Error in text-message:", error);
   }

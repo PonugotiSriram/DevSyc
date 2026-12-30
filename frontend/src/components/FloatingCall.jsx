@@ -10,6 +10,7 @@ const FloatingCall = () => {
     remoteStreams,
     isMuted,
     isCameraOff,
+    screenSharing,
     toggleMute,
     toggleCamera,
     leaveCall,
@@ -65,9 +66,9 @@ const FloatingCall = () => {
           autoPlay
           muted
           playsInline
-          className={`w-full h-full object-cover ${isCameraOff ? "hidden" : "block"}`}
+          className={`w-full h-full object-cover ${isCameraOff && !screenSharing ? "hidden" : "block"}`}
         />
-        {isCameraOff && (
+        {isCameraOff && !screenSharing && (
           <div className="text-slate-400 text-xs flex flex-col items-center gap-1">
             <VideoOff size={22} className="text-slate-500" />
             <span>Camera Off</span>
@@ -121,10 +122,22 @@ const RemoteAudioPlayer = ({ stream }) => {
   const audioRef = useRef(null);
 
   useEffect(() => {
-    if (audioRef.current && stream) {
-      audioRef.current.srcObject = stream;
-      audioRef.current.play().catch((err) => console.warn("Remote audio play warning:", err));
-    }
+    const audioEl = audioRef.current;
+    if (!audioEl || !stream) return;
+
+    const bindStream = () => {
+      audioEl.srcObject = stream;
+      audioEl.play().catch((err) => console.warn("Remote audio play warning:", err));
+    };
+
+    bindStream();
+    stream.addEventListener("addtrack", bindStream);
+    stream.addEventListener("removetrack", bindStream);
+
+    return () => {
+      stream.removeEventListener("addtrack", bindStream);
+      stream.removeEventListener("removetrack", bindStream);
+    };
   }, [stream]);
 
   return <audio ref={audioRef} autoPlay playsInline />;
@@ -135,10 +148,23 @@ const MiniRemoteVideo = ({ stream }) => {
   const videoRef = useRef(null);
 
   useEffect(() => {
-    if (videoRef.current && stream) {
-      videoRef.current.srcObject = stream;
-      videoRef.current.play().catch((err) => console.warn("Mini remote play warning:", err));
-    }
+    const videoEl = videoRef.current;
+    if (!videoEl || !stream) return;
+
+    const bindStream = () => {
+      videoEl.srcObject = null;
+      videoEl.srcObject = stream;
+      videoEl.play().catch((err) => console.warn("Mini remote play warning:", err));
+    };
+
+    bindStream();
+    stream.addEventListener("addtrack", bindStream);
+    stream.addEventListener("removetrack", bindStream);
+
+    return () => {
+      stream.removeEventListener("addtrack", bindStream);
+      stream.removeEventListener("removetrack", bindStream);
+    };
   }, [stream]);
 
   return <video ref={videoRef} autoPlay playsInline className="w-full h-full object-cover" />;
