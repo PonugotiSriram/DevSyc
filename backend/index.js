@@ -1,5 +1,5 @@
 ﻿import express, { json } from "express";
-import { connect } from "mongoose";
+import { connect, Types } from "mongoose";
 import cors from "cors";
 import dotenv from "dotenv";
 import { Server } from "socket.io";
@@ -9,6 +9,7 @@ import { rooms, users } from "./sharedState/sharedState.js";
 import roomRoutes from "./routes/roomRoutes.js";
 import Quiz from "./models/Quiz.js"; // Fixed casing to match actual file
 import Result from "./models/Result.js";
+import User from "./models/User.js";
 import { generateQuiz } from "./ai-quiz.js";
 import { jsonrepair } from "jsonrepair";
 import chatHistory from "./models/chatRoom.js";
@@ -131,6 +132,44 @@ app.use("/", roomRoutes);
 const normalizeRoomCode = (value) =>
   typeof value === "string" ? value.trim().toUpperCase() : "";
 
+const OBJECT_ID_REGEX = /^[a-fA-F0-9]{24}$/;
+const SOCKET_ID_REGEX = /^[A-Za-z0-9_-]{20}$/;
+
+const isRawIdentifier = (value, socketId = "") => {
+  if (typeof value !== "string") return true;
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  if (socketId && trimmed === socketId) return true;
+  if (OBJECT_ID_REGEX.test(trimmed)) return true;
+  if (SOCKET_ID_REGEX.test(trimmed)) return true;
+  return false;
+};
+
+const isStrongDisplayName = (value, { userId = "", socketId = "" } = {}) => {
+  if (isRawIdentifier(value, socketId)) return false;
+  const trimmed = value.trim();
+  if (userId && trimmed === String(userId).trim()) return false;
+  return true;
+};
+
+const lookupDisplayNameFromDb = async (userId) => {
+  const cleanId = String(userId || "").trim();
+  if (!cleanId) return null;
+  try {
+    let doc = null;
+    if (Types.ObjectId.isValid(cleanId) && OBJECT_ID_REGEX.test(cleanId)) {
+      doc = await User.findById(cleanId).select("username name").lean();
+    } else if (!SOCKET_ID_REGEX.test(cleanId)) {
+      doc = await User.findOne({ uid: cleanId }).select("username name").lean();
+    }
+    const dbName = String(doc?.username || doc?.name || "").trim();
+    return dbName && !isRawIdentifier(dbName) ? dbName : null;
+  } catch (err) {
+    console.warn("User display name lookup failed:", err?.message || err);
+    return null;
+  }
+};
+
 const ensureRoomState = (cleanRoom) => {
   if (!rooms[cleanRoom]) rooms[cleanRoom] = [];
   if (!connections[cleanRoom]) connections[cleanRoom] = [];
@@ -187,7 +226,10 @@ const getRoomMetaPayload = (roomCode) => {
   const members = rooms[cleanRoom] || [];
   const namesMap = roomUserNames[cleanRoom] || {};
   for (const memberId of members) {
-    memberNames[memberId] = namesMap[memberId] || memberId;
+    const storedName = namesMap[memberId];
+    if (storedName && !isRawIdentifier(storedName)) {
+      memberNames[memberId] = storedName;
+    }
   }
   return {
     roomCode: cleanRoom,
@@ -297,30 +339,51 @@ io.on("connection", (socket) => {
       if (!cleanRoom) return;
 
       const cleanUserId = String(userId || userName || socket.id).trim();
-      const cleanUserName = String(userName || userId || cleanUserId).trim();
+      const incomingName = typeof userName === "string" ? userName.trim() : "";
+
+      ensureRoomState(cleanRoom);
+
+      const existingName = roomUserNames[cleanRoom][cleanUserId] || "";
+      let resolvedName = "";
+
+      if (isStrongDisplayName(incomingName, { userId: cleanUserId, socketId: socket.id })) {
+        resolvedName = incomingName;
+      } else if (isStrongDisplayName(existingName, { userId: cleanUserId, socketId: socket.id })) {
+        resolvedName = existingName;
+      } else {
+        const dbName = await lookupDisplayNameFromDb(cleanUserId);
+        if (dbName) {
+          resolvedName = dbName;
+        } else if (incomingName && !isRawIdentifier(incomingName, socket.id)) {
+          resolvedName = incomingName;
+        } else if (existingName && !isRawIdentifier(existingName, socket.id)) {
+          resolvedName = existingName;
+        }
+      }
+
+      if (resolvedName) {
+        roomUserNames[cleanRoom][cleanUserId] = resolvedName;
+      }
+
       socket.data.roomCode = cleanRoom;
       socket.data.userId = cleanUserId;
-      socket.data.userName = cleanUserName;
+      socket.data.userName = resolvedName || existingName || "";
       socket.userId = cleanUserId;
       socket.roomCode = cleanRoom;
       socket.join(cleanRoom);
 
-      console.log("Join-room payload:", cleanRoom, cleanUserId, cleanUserName, { isCreator });
-
-      ensureRoomState(cleanRoom);
+      console.log(
+        "Join-room payload:",
+        cleanRoom,
+        cleanUserId,
+        resolvedName || "(unresolved)",
+        { isCreator }
+      );
 
       if (!rooms[cleanRoom].includes(cleanUserId)) {
         rooms[cleanRoom].push(cleanUserId);
       }
       users[cleanUserId] = cleanRoom;
-
-      // Save best available display name for this userId
-      if (
-        !roomUserNames[cleanRoom][cleanUserId] ||
-        (cleanUserName && cleanUserName !== cleanUserId)
-      ) {
-        roomUserNames[cleanRoom][cleanUserId] = cleanUserName;
-      }
 
       // First user to join/create becomes host, or explicit creator claims host
       if (isCreator === true || !roomHosts[cleanRoom]) {
@@ -354,7 +417,7 @@ io.on("connection", (socket) => {
       io.to(cleanRoom).emit("room-history", roomHistory[cleanRoom]);
       emitRoomPresence(cleanRoom);
 
-      console.log(`User ${cleanUserId} (${cleanUserName}) joined room ${cleanRoom}`);
+      console.log(`User ${cleanUserId} (${resolvedName || "Roommate"}) joined room ${cleanRoom}`);
       try {
         const foundChat = await chatHistory.findOne({ roomId: cleanRoom });
         if (foundChat && foundChat.chats) {

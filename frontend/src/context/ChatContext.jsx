@@ -12,14 +12,16 @@ export const ChatProvider = ({ children }) => {
   const location = useLocation();
 
   const roomCode = (localStorage.getItem("roomCode") || "GLOBAL").trim().toUpperCase();
-  const user = (
+  const realUserName = (
     localStorage.getItem("userName") ||
-    localStorage.getItem("userId") ||
-    "User"
+    localStorage.getItem("username") ||
+    localStorage.getItem("name") ||
+    ""
   ).trim();
+  const user = realUserName || "User";
   const userId = (
     localStorage.getItem("userId") ||
-    localStorage.getItem("userName") ||
+    realUserName ||
     "User"
   ).trim();
 
@@ -33,7 +35,7 @@ export const ChatProvider = ({ children }) => {
       socketRef.current.emit("join-room", {
         roomCode,
         userId: userId || socketRef.current.id,
-        userName: user,
+        userName: realUserName,
       });
     });
 

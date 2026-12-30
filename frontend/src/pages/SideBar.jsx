@@ -34,13 +34,12 @@ const getStoredUserId = () =>
     "User"
   ).trim();
 
-const getStoredUserName = (fallbackId) =>
+const getStoredUserName = () =>
   (
     localStorage.getItem("userName") ||
-    fallbackId ||
-    localStorage.getItem("userId") ||
-    (localStorage.getItem("email") || "").split("@")[0] ||
-    "User"
+    localStorage.getItem("username") ||
+    localStorage.getItem("name") ||
+    ""
   ).trim();
 
 const hideNavbarPaths = ["/", "/signup", "/login"];
@@ -68,7 +67,7 @@ const Sidebar = () => {
   const { isInCall } = useCall() || {};
 
   const currentUserId = getStoredUserId();
-  const currentUserName = getStoredUserName(currentUserId);
+  const currentUserName = getStoredUserName();
   const isHiddenRoute = hideNavbarPaths.includes(location.pathname);
 
   const toggleSidebar = () => setIsOpen((prev) => !prev);
@@ -140,7 +139,7 @@ const Sidebar = () => {
     socketRef.current = socket;
 
     const userId = getStoredUserId();
-    const userName = getStoredUserName(userId);
+    const userName = getStoredUserName();
     const isCreator =
       normalizeRoomCode(localStorage.getItem("hostRoomCode")) === roomCode;
 
@@ -206,7 +205,7 @@ const Sidebar = () => {
     const handleIncoming = (data) => {
       const currentRoom = normalizeRoomCode(localStorage.getItem("roomCode"));
       const activeUserId = getStoredUserId();
-      const activeUserName = getStoredUserName(activeUserId);
+      const activeUserName = getStoredUserName();
 
       // Save to background storage so Forums has it when opened
       if (currentRoom && data) {
@@ -534,10 +533,15 @@ const Sidebar = () => {
               currentUser={currentUserId}
               hostId={hostId}
               quizEditors={quizEditors}
-              memberNames={{
-                ...memberNames,
-                [currentUserId]: memberNames[currentUserId] || currentUserName,
-              }}
+              memberNames={
+                currentUserName
+                  ? {
+                      ...memberNames,
+                      [currentUserId]:
+                        memberNames[currentUserId] || currentUserName,
+                    }
+                  : memberNames
+              }
               onGrantQuiz={handleGrantQuiz}
               onRevokeQuiz={handleRevokeQuiz}
               onKickMember={handleKickMember}

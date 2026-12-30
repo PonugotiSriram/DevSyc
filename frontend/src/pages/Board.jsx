@@ -38,9 +38,9 @@ const getCurrentUserId = () =>
 const getCurrentUserName = () =>
   (
     localStorage.getItem("userName") ||
-    localStorage.getItem("userId") ||
-    (localStorage.getItem("email") || "").split("@")[0] ||
-    "Guest"
+    localStorage.getItem("username") ||
+    localStorage.getItem("name") ||
+    ""
   ).trim();
 
 const applyRemoteChanges = (editor, changes) => {

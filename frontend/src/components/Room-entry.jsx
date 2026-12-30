@@ -7,7 +7,10 @@ export function RoomEntry({ onRoomJoin }) {
   const [tab, setTab] = useState(existingCode ? "join" : "create"); // "join" | "create"
   const [roomCode, setRoomCode] = useState(existingCode);
   const [userName, setUserName] = useState(
-    localStorage.getItem("userName") || localStorage.getItem("userId") || ""
+    localStorage.getItem("userName") ||
+      localStorage.getItem("username") ||
+      localStorage.getItem("name") ||
+      ""
   );
   const [error, setError] = useState("");
 

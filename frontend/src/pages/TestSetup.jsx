@@ -39,9 +39,9 @@ export default function TestSetup() {
 
   const currentUserName = (
     localStorage.getItem("userName") ||
-    userId ||
-    (localStorage.getItem("email") || "").split("@")[0] ||
-    "User"
+    localStorage.getItem("username") ||
+    localStorage.getItem("name") ||
+    ""
   ).trim();
 
   const isRoomHost = Boolean(userId && hostId && userId === hostId);

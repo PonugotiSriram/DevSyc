@@ -29,12 +29,18 @@ const Login = ({ setIsLogin }) => {
       const resp = await login(formData);
       if (resp.ok && resp.data?.token) {
         const cleanEmail = resp.data.email || formData.email.trim().toLowerCase();
-        const userName = resp.data.username || cleanEmail.split("@")[0];
+        const userName = String(
+          resp.data.userName ||
+            resp.data.username ||
+            resp.data.name ||
+            cleanEmail.split("@")[0] ||
+            ""
+        ).trim();
 
         localStorage.setItem("isLogin", "true");
         localStorage.setItem("email", cleanEmail);
         localStorage.setItem("userEmail", cleanEmail);
-        localStorage.setItem("userName", userName);
+        if (userName) localStorage.setItem("userName", userName);
         localStorage.setItem("token", resp.data.token);
         if (resp.data.id) localStorage.setItem("userId", resp.data.id);
         if (resp.data.role) localStorage.setItem("role", resp.data.role);

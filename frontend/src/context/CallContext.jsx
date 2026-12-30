@@ -145,7 +145,9 @@ export const CallProvider = ({ children }) => {
     ).trim();
     const userName = (
       localStorage.getItem("userName") ||
-      userId
+      localStorage.getItem("username") ||
+      localStorage.getItem("name") ||
+      ""
     ).trim();
 
     try {
@@ -166,7 +168,7 @@ export const CallProvider = ({ children }) => {
         socket.emit("join-room", {
           roomCode,
           userId: userId || socket.id,
-          userName: userName || userId || socket.id,
+          userName,
         });
       });
 

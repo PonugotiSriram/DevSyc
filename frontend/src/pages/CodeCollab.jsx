@@ -41,9 +41,9 @@ const CodeCollab = () => {
   ).trim();
   const currentUserName = (
     localStorage.getItem("userName") ||
-    currentUserId ||
-    (localStorage.getItem("email") || "").split("@")[0] ||
-    "User"
+    localStorage.getItem("username") ||
+    localStorage.getItem("name") ||
+    ""
   ).trim();
   const client = currentUserId;
   const editorRef = useRef(null);

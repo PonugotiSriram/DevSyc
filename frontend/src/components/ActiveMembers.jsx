@@ -1,6 +1,38 @@
 ﻿import React from "react";
 import { User, Crown, ShieldCheck, ShieldOff, UserX } from "lucide-react";
 
+const OBJECT_ID_REGEX = /^[a-fA-F0-9]{24}$/;
+const SOCKET_ID_REGEX = /^[A-Za-z0-9_-]{20}$/;
+
+const isRawId = (value) => {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) return true;
+  return OBJECT_ID_REGEX.test(trimmed) || SOCKET_ID_REGEX.test(trimmed);
+};
+
+const getDisplayName = (memberId, memberNames, isMe) => {
+  const resolved = String(memberNames?.[memberId] || "").trim();
+  if (resolved && !isRawId(resolved)) {
+    return resolved;
+  }
+  if (isMe) {
+    const localName = String(
+      localStorage.getItem("userName") ||
+        localStorage.getItem("username") ||
+        localStorage.getItem("name") ||
+        ""
+    ).trim();
+    if (localName && !isRawId(localName)) {
+      return localName;
+    }
+  }
+  const cleanId = String(memberId || "").trim();
+  if (cleanId && !isRawId(cleanId) && cleanId.length <= 12 && /^[a-zA-Z _-]+$/.test(cleanId)) {
+    return cleanId;
+  }
+  return "Roommate";
+};
+
 export default function ActiveMembers({
   members = [],
   currentUser,
@@ -63,8 +95,8 @@ export default function ActiveMembers({
           </p>
         ) : (
           cleanMembers.map((memberId) => {
-            const displayName = memberNames?.[memberId] || memberId;
             const isMe = Boolean(currentUser && memberId === currentUser);
+            const displayName = getDisplayName(memberId, memberNames, isMe);
             const isHost = Boolean(hostId && memberId === hostId);
             const canQuiz = normalizedEditors.includes(memberId);
 

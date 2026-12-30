@@ -24,9 +24,19 @@ const Forums = () => {
       return;
     }
 
+    const userName = (
+      localStorage.getItem("userName") ||
+      localStorage.getItem("username") ||
+      localStorage.getItem("name") ||
+      ""
+    ).trim();
     setRoomCode(code);
     setUser(client);
-    socket.emit("join-room", { roomCode: code, userId: client });
+    socket.emit("join-room", {
+      roomCode: String(code).trim().toUpperCase(),
+      userId: client,
+      userName,
+    });
 
     localStorage.setItem("chat_unread", "0");
     window.dispatchEvent(new Event("chat-read"));

@@ -154,7 +154,9 @@ const JoinCreate = () => {
       ).trim();
       const uname = (
         localStorage.getItem("userName") ||
-        uid
+        localStorage.getItem("username") ||
+        localStorage.getItem("name") ||
+        ""
       ).trim();
       const isKnownHost =
         (localStorage.getItem("hostRoomCode") || "").trim().toUpperCase() ===
@@ -188,7 +190,9 @@ const JoinCreate = () => {
     ).trim();
     const uname = (
       localStorage.getItem("userName") ||
-      uid
+      localStorage.getItem("username") ||
+      localStorage.getItem("name") ||
+      ""
     ).trim();
     setRoomCode(newRoomCode);
     localStorage.setItem("roomCode", newRoomCode);
