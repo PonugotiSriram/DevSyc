@@ -161,6 +161,7 @@ const JoinCreate = () => {
         normalizedCode;
       localStorage.setItem("roomCode", normalizedCode);
       localStorage.setItem("role", isKnownHost ? "admin" : "participant");
+      window.dispatchEvent(new Event("storage"));
       setRoomCode(normalizedCode);
       socket.emit("join-room", {
         roomCode: normalizedCode,
@@ -193,6 +194,7 @@ const JoinCreate = () => {
     localStorage.setItem("roomCode", newRoomCode);
     localStorage.setItem("role", "admin");
     localStorage.setItem("hostRoomCode", newRoomCode);
+    window.dispatchEvent(new Event("storage"));
     socket.emit("join-room", {
       roomCode: newRoomCode,
       userId: uid,
@@ -228,6 +230,7 @@ const JoinCreate = () => {
       client: localStorage.getItem("userId"),
     });
     localStorage.removeItem("roomCode");
+    window.dispatchEvent(new Event("storage"));
     setRoomCode("");
     toast.success("You have left the room.");
   };

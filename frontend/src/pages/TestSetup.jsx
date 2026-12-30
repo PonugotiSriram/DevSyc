@@ -97,6 +97,7 @@ export default function TestSetup() {
       if (normalizeRoomCode(localStorage.getItem("hostRoomCode")) === kickedRoom) {
         localStorage.removeItem("hostRoomCode");
       }
+      window.dispatchEvent(new Event("storage"));
       socket.disconnect();
       nav("/dashboard");
     };
@@ -128,6 +129,7 @@ export default function TestSetup() {
       localStorage.setItem("role", "admin");
       localStorage.setItem("hostRoomCode", normalizedCode);
     }
+    window.dispatchEvent(new Event("storage"));
     setIsCreatorClaim(Boolean(isCreator));
     setHostId(isCreator ? id : null);
     setQuizEditors([]);

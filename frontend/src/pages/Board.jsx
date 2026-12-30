@@ -4,7 +4,6 @@ import { toast } from "react-toastify";
 import { Tldraw } from "@tldraw/tldraw";
 import "@tldraw/tldraw/tldraw.css";
 import { io } from "socket.io-client";
-import ActiveMembers from "../components/ActiveMembers";
 import { BACKEND_URL } from "../config";
 
 const RECORD_TYPE_ORDER = {
@@ -85,32 +84,11 @@ const Board = () => {
   const [roomCode, setRoomCode] = useState(getCurrentRoomCode);
   const [isConnected, setIsConnected] = useState(false);
   const [onlineCount, setOnlineCount] = useState(0);
-  const [roomMembers, setRoomMembers] = useState([]);
-  const [hostId, setHostId] = useState(null);
-  const [quizEditors, setQuizEditors] = useState([]);
-  const [memberNames, setMemberNames] = useState({});
-  const [showMembers, setShowMembers] = useState(false);
   const [editorReady, setEditorReady] = useState(false);
-  const membersPopoverRef = useRef(null);
   const editorRef = useRef(null);
   const socketRef = useRef(null);
   const storeUnsubRef = useRef(null);
   const hasSeededRef = useRef(false);
-  const currentUserId = getCurrentUserId();
-  const currentUserName = getCurrentUserName();
-
-  useEffect(() => {
-    const handleOutsideClick = (event) => {
-      if (
-        membersPopoverRef.current &&
-        !membersPopoverRef.current.contains(event.target)
-      ) {
-        setShowMembers(false);
-      }
-    };
-    document.addEventListener("mousedown", handleOutsideClick);
-    return () => document.removeEventListener("mousedown", handleOutsideClick);
-  }, []);
 
   // Keep roomCode synchronized if it changes in another tab
   useEffect(() => {
@@ -165,26 +143,7 @@ const Board = () => {
         const clean = Array.from(
           new Set(members.filter(Boolean).map((m) => String(m).trim()))
         );
-        setRoomMembers(clean);
         setOnlineCount(clean.length);
-      }
-    };
-
-    const handleRoomMeta = (meta = {}) => {
-      if (
-        meta.roomCode &&
-        String(meta.roomCode).trim().toUpperCase() !== roomCode
-      ) {
-        return;
-      }
-      if ("hostId" in meta) {
-        setHostId(meta.hostId || null);
-      }
-      if (Array.isArray(meta.quizEditors)) {
-        setQuizEditors(meta.quizEditors);
-      }
-      if (meta.memberNames && typeof meta.memberNames === "object") {
-        setMemberNames(meta.memberNames);
       }
     };
 
@@ -200,6 +159,7 @@ const Board = () => {
       ) {
         localStorage.removeItem("hostRoomCode");
       }
+      window.dispatchEvent(new Event("storage"));
       socket.disconnect();
       nav("/dashboard");
     };
@@ -286,7 +246,6 @@ const Board = () => {
     socket.on("disconnect", handleDisconnect);
     socket.on("room-users", handleRoomUsers);
     socket.on("active-room-members", handleActiveMembers);
-    socket.on("room-meta", handleRoomMeta);
     socket.on("room:kicked", handleKicked);
     socket.on("board:state", handleBoardState);
     socket.on("board:update", handleBoardUpdate);
@@ -301,7 +260,6 @@ const Board = () => {
       socket.off("disconnect", handleDisconnect);
       socket.off("room-users", handleRoomUsers);
       socket.off("active-room-members", handleActiveMembers);
-      socket.off("room-meta", handleRoomMeta);
       socket.off("room:kicked", handleKicked);
       socket.off("board:state", handleBoardState);
       socket.off("board:update", handleBoardUpdate);
@@ -416,36 +374,6 @@ const Board = () => {
     };
   }, [roomCode]);
 
-  const handleGrantQuiz = useCallback(
-    (targetUserId) => {
-      socketRef.current?.emit("quiz:grant-permission", {
-        roomCode,
-        targetUserId,
-      });
-    },
-    [roomCode]
-  );
-
-  const handleRevokeQuiz = useCallback(
-    (targetUserId) => {
-      socketRef.current?.emit("quiz:revoke-permission", {
-        roomCode,
-        targetUserId,
-      });
-    },
-    [roomCode]
-  );
-
-  const handleKickMember = useCallback(
-    (targetUserId) => {
-      socketRef.current?.emit("room:kick-member", {
-        roomCode,
-        targetUserId,
-      });
-    },
-    [roomCode]
-  );
-
   return (
     <div
       style={{
@@ -456,7 +384,6 @@ const Board = () => {
       }}
     >
       <div
-        ref={membersPopoverRef}
         style={{
           position: "absolute",
           top: 10,
@@ -465,7 +392,7 @@ const Board = () => {
           zIndex: 400,
           pointerEvents: "auto",
         }}
-        className="relative flex items-center gap-2 rounded-full bg-slate-900/90 border border-slate-700 px-3 py-1 text-xs text-slate-200 shadow-md backdrop-blur"
+        className="flex items-center gap-2 rounded-full bg-slate-900/90 border border-slate-700 px-3 py-1 text-xs text-slate-200 shadow-md backdrop-blur"
       >
         <span
           className={`h-2 w-2 rounded-full ${
@@ -475,14 +402,9 @@ const Board = () => {
         />
         <span className="font-mono text-slate-300">Room: {roomCode}</span>
         <span className="text-slate-600">|</span>
-        <button
-          type="button"
-          onClick={() => setShowMembers((prev) => !prev)}
-          className="text-emerald-400 hover:text-emerald-300 font-medium transition-colors"
-          title="View and manage active roommates"
-        >
+        <span className="text-emerald-400 font-medium">
           {onlineCount} Online
-        </button>
+        </span>
         <span className="text-slate-600">|</span>
         <button
           type="button"
@@ -492,25 +414,6 @@ const Board = () => {
         >
           Clear
         </button>
-
-        {showMembers && (
-          <div className="absolute left-1/2 -translate-x-1/2 top-full mt-2 z-50 w-80">
-            <ActiveMembers
-              members={roomMembers.length > 0 ? roomMembers : [currentUserId]}
-              currentUser={currentUserId}
-              hostId={hostId}
-              quizEditors={quizEditors}
-              memberNames={{
-                ...memberNames,
-                [currentUserId]:
-                  memberNames[currentUserId] || currentUserName,
-              }}
-              onGrantQuiz={handleGrantQuiz}
-              onRevokeQuiz={handleRevokeQuiz}
-              onKickMember={handleKickMember}
-            />
-          </div>
-        )}
       </div>
 
       <Tldraw

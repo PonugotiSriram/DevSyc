@@ -3,7 +3,6 @@ import { io } from "socket.io-client";
 import { RoomEntry } from "../components/Room-entry";
 import { QuizUpload } from "../components/Quiz-upload";
 import { QuizRenderer } from "../components/Quiz-render";
-import ActiveMembers from "../components/ActiveMembers";
 import { useNavigate } from "react-router-dom";
 import { toast } from "react-toastify";
 import { BACKEND_URL } from "../config";
@@ -102,8 +101,6 @@ export default function Test() {
   );
   const [hostId, setHostId] = useState(null);
   const [quizEditors, setQuizEditors] = useState([]);
-  const [roomMembers, setRoomMembers] = useState([]);
-  const [memberNames, setMemberNames] = useState({});
   const [isCreatorClaim, setIsCreatorClaim] = useState(
     () =>
       Boolean(roomCode) &&
@@ -161,14 +158,6 @@ export default function Test() {
       });
     };
 
-    const handleMembers = (list) => {
-      if (Array.isArray(list)) {
-        setRoomMembers(
-          Array.from(new Set(list.filter(Boolean).map((m) => String(m).trim())))
-        );
-      }
-    };
-
     const handleRoomMeta = (meta = {}) => {
       if (meta.roomCode && normalizeRoomCode(meta.roomCode) !== normalizedCode) {
         return;
@@ -183,9 +172,6 @@ export default function Test() {
       if (Array.isArray(meta.quizEditors)) {
         setQuizEditors(meta.quizEditors);
       }
-      if (meta.memberNames && typeof meta.memberNames === "object") {
-        setMemberNames(meta.memberNames);
-      }
     };
 
     const handleKicked = (payload = {}) => {
@@ -195,12 +181,12 @@ export default function Test() {
       if (normalizeRoomCode(localStorage.getItem("hostRoomCode")) === kickedRoom) {
         localStorage.removeItem("hostRoomCode");
       }
+      window.dispatchEvent(new Event("storage"));
       socket.disconnect();
       nav("/dashboard");
     };
 
     socket.on("connect", join);
-    socket.on("active-room-members", handleMembers);
     socket.on("room-meta", handleRoomMeta);
     socket.on("room:kicked", handleKicked);
 
@@ -210,7 +196,6 @@ export default function Test() {
 
     return () => {
       socket.off("connect", join);
-      socket.off("active-room-members", handleMembers);
       socket.off("room-meta", handleRoomMeta);
       socket.off("room:kicked", handleKicked);
       socket.disconnect();
@@ -228,6 +213,7 @@ export default function Test() {
       localStorage.setItem("role", "admin");
       localStorage.setItem("hostRoomCode", normalizedCode);
     }
+    window.dispatchEvent(new Event("storage"));
     setIsCreatorClaim(Boolean(isCreator));
     setHostId(isCreator ? id : null);
     setQuizEditors([]);
@@ -255,36 +241,14 @@ export default function Test() {
     if (normalizeRoomCode(localStorage.getItem("hostRoomCode")) === normalizedCode) {
       localStorage.removeItem("hostRoomCode");
     }
+    window.dispatchEvent(new Event("storage"));
     setRoomCode(null);
     setHostId(null);
     setQuizEditors([]);
-    setRoomMembers([]);
-    setMemberNames({});
     setIsCreatorClaim(false);
     setQuizData(null);
     setView("default");
     nav("/test");
-  };
-
-  const handleGrantQuiz = (targetUserId) => {
-    socketRef.current?.emit("quiz:grant-permission", {
-      roomCode: normalizeRoomCode(roomCode),
-      targetUserId,
-    });
-  };
-
-  const handleRevokeQuiz = (targetUserId) => {
-    socketRef.current?.emit("quiz:revoke-permission", {
-      roomCode: normalizeRoomCode(roomCode),
-      targetUserId,
-    });
-  };
-
-  const handleKickMember = (targetUserId) => {
-    socketRef.current?.emit("room:kick-member", {
-      roomCode: normalizeRoomCode(roomCode),
-      targetUserId,
-    });
   };
 
   const generateQuiz = async () => {
@@ -449,82 +413,67 @@ export default function Test() {
         );
       default:
         return (
-          <div className="flex flex-col lg:flex-row items-start justify-center gap-6 w-full">
-            <div className="flex flex-col items-center gap-6 w-full max-w-md mx-auto lg:mx-0">
-              <div className="bg-slate-800 border border-slate-700 p-4 rounded-lg w-full text-center shadow-lg">
-                <p className="text-slate-400 text-sm">ROOM CODE</p>
-                <p className="text-2xl font-mono tracking-widest text-green-400 my-1">
-                  {roomCode}
-                </p>
-                <p className="text-slate-300">
-                  You are the{" "}
-                  <strong className="font-semibold text-indigo-400">
-                    {isRoomHost
-                      ? "Host"
-                      : quizEditors.includes(userId)
-                      ? "Quiz Editor"
-                      : canCreateQuiz
-                      ? "Quiz Creator"
-                      : "Participant"}
-                  </strong>
-                </p>
-              </div>
-
-              {canCreateQuiz ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 w-full">
-                  <button
-                    className="flex items-center justify-center p-4 bg-slate-700 text-white rounded-lg hover:bg-green-600 hover:scale-105 transition-all duration-200 shadow-md group"
-                    onClick={() => setView("quizUpload")}
-                  >
-                    <UploadIcon />
-                    <span className="font-semibold">Upload Quiz</span>
-                  </button>
-                  <button
-                    className="flex items-center justify-center p-4 bg-slate-700 text-white rounded-lg hover:bg-purple-600 hover:scale-105 transition-all duration-200 shadow-md group"
-                    onClick={() => setView("generateAI")}
-                  >
-                    <AiIcon />
-                    <span className="font-semibold">AI Generate</span>
-                  </button>
-                </div>
-              ) : (
-                <div className="w-full bg-slate-800/80 border border-amber-500/30 rounded-lg p-3 text-center">
-                  <p className="text-amber-300 text-sm font-medium">
-                    Waiting for host to start the quiz...
-                  </p>
-                </div>
-              )}
-
-              <div className="w-full flex flex-col gap-4">
-                <button
-                  className="w-full flex items-center justify-center p-4 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 hover:scale-105 transition-all duration-200 shadow-lg"
-                  onClick={() => setView("quizRender")}
-                >
-                  <PlayIcon />
-                  <span className="font-bold text-lg">Take Quiz</span>
-                </button>
-
-                <button
-                  className="w-full flex items-center justify-center p-4 bg-red-800 text-white rounded-lg hover:bg-red-700 hover:scale-105 transition-all duration-200 shadow-md"
-                  onClick={handleExitRoom}
-                >
-                  <ExitIcon />
-                  <span className="font-semibold">Exit Room</span>
-                </button>
-              </div>
+          <div className="flex flex-col items-center gap-6 w-full max-w-md">
+            <div className="bg-slate-800 border border-slate-700 p-4 rounded-lg w-full text-center shadow-lg">
+              <p className="text-slate-400 text-sm">ROOM CODE</p>
+              <p className="text-2xl font-mono tracking-widest text-green-400 my-1">
+                {roomCode}
+              </p>
+              <p className="text-slate-300">
+                You are the{" "}
+                <strong className="font-semibold text-indigo-400">
+                  {isRoomHost
+                    ? "Host"
+                    : quizEditors.includes(userId)
+                    ? "Quiz Editor"
+                    : canCreateQuiz
+                    ? "Quiz Creator"
+                    : "Participant"}
+                </strong>
+              </p>
             </div>
 
-            <div className="w-full max-w-md mx-auto lg:mx-0">
-              <ActiveMembers
-                members={roomMembers.length > 0 ? roomMembers : [userId]}
-                currentUser={userId}
-                hostId={hostId}
-                quizEditors={quizEditors}
-                memberNames={{ ...memberNames, [userId]: memberNames[userId] || currentUserName }}
-                onGrantQuiz={handleGrantQuiz}
-                onRevokeQuiz={handleRevokeQuiz}
-                onKickMember={handleKickMember}
-              />
+            {canCreateQuiz ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 w-full">
+                <button
+                  className="flex items-center justify-center p-4 bg-slate-700 text-white rounded-lg hover:bg-green-600 hover:scale-105 transition-all duration-200 shadow-md group"
+                  onClick={() => setView("quizUpload")}
+                >
+                  <UploadIcon />
+                  <span className="font-semibold">Upload Quiz</span>
+                </button>
+                <button
+                  className="flex items-center justify-center p-4 bg-slate-700 text-white rounded-lg hover:bg-purple-600 hover:scale-105 transition-all duration-200 shadow-md group"
+                  onClick={() => setView("generateAI")}
+                >
+                  <AiIcon />
+                  <span className="font-semibold">AI Generate</span>
+                </button>
+              </div>
+            ) : (
+              <div className="w-full bg-slate-800/80 border border-amber-500/30 rounded-lg p-3 text-center">
+                <p className="text-amber-300 text-sm font-medium">
+                  Waiting for host to start the quiz...
+                </p>
+              </div>
+            )}
+
+            <div className="w-full flex flex-col gap-4">
+              <button
+                className="w-full flex items-center justify-center p-4 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 hover:scale-105 transition-all duration-200 shadow-lg"
+                onClick={() => setView("quizRender")}
+              >
+                <PlayIcon />
+                <span className="font-bold text-lg">Take Quiz</span>
+              </button>
+
+              <button
+                className="w-full flex items-center justify-center p-4 bg-red-800 text-white rounded-lg hover:bg-red-700 hover:scale-105 transition-all duration-200 shadow-md"
+                onClick={handleExitRoom}
+              >
+                <ExitIcon />
+                <span className="font-semibold">Exit Room</span>
+              </button>
             </div>
           </div>
         );

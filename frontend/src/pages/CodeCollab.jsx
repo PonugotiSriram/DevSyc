@@ -1,4 +1,3 @@
-import ActiveMembers from "../components/ActiveMembers";
 import React, { useRef, useState, useEffect, useCallback } from "react";
 import { debounce } from "lodash";
 import { Editor } from "@monaco-editor/react";
@@ -13,7 +12,6 @@ import {
   Terminal,
   BookOpen,
   Code,
-  Users,
 } from "lucide-react";
 import { io } from "socket.io-client";
 import { executeCode } from "../assets/api";
@@ -48,26 +46,6 @@ const CodeCollab = () => {
     "User"
   ).trim();
   const client = currentUserId;
-  const [roomMembers, setRoomMembers] = useState([]);
-  const [hostId, setHostId] = useState(null);
-  const [quizEditors, setQuizEditors] = useState([]);
-  const [memberNames, setMemberNames] = useState({});
-  const [showMembers, setShowMembers] = useState(false);
-  const membersPopoverRef = useRef(null);
-
-  useEffect(() => {
-    const handleOutsideClick = (event) => {
-      if (
-        membersPopoverRef.current &&
-        !membersPopoverRef.current.contains(event.target)
-      ) {
-        setShowMembers(false);
-      }
-    };
-    document.addEventListener("mousedown", handleOutsideClick);
-    return () => document.removeEventListener("mousedown", handleOutsideClick);
-  }, []);
-
   const editorRef = useRef(null);
   const isRemoteUpdateRef = useRef(false);
   const lastRemoteValueRef = useRef(null);
@@ -89,28 +67,8 @@ const CodeCollab = () => {
     if (normalizeRoomCode(localStorage.getItem("hostRoomCode")) === roomCode) {
       localStorage.removeItem("hostRoomCode");
     }
+    window.dispatchEvent(new Event("storage"));
     setLeave(true);
-  };
-
-  const handleGrantQuiz = (targetUserId) => {
-    socketRef.current?.emit("quiz:grant-permission", {
-      roomCode,
-      targetUserId,
-    });
-  };
-
-  const handleRevokeQuiz = (targetUserId) => {
-    socketRef.current?.emit("quiz:revoke-permission", {
-      roomCode,
-      targetUserId,
-    });
-  };
-
-  const handleKickMember = (targetUserId) => {
-    socketRef.current?.emit("room:kick-member", {
-      roomCode,
-      targetUserId,
-    });
   };
 
   useEffect(() => {
@@ -141,31 +99,6 @@ const CodeCollab = () => {
       });
     };
 
-    const handleMembers = (list) => {
-      if (Array.isArray(list) && list.length > 0) {
-        setRoomMembers(
-          Array.from(new Set(list.filter(Boolean).map((m) => String(m).trim())))
-        );
-      } else {
-        setRoomMembers([currentUserId]);
-      }
-    };
-
-    const handleRoomMeta = (meta = {}) => {
-      if (meta.roomCode && normalizeRoomCode(meta.roomCode) !== roomCode) {
-        return;
-      }
-      if ("hostId" in meta) {
-        setHostId(meta.hostId || null);
-      }
-      if (Array.isArray(meta.quizEditors)) {
-        setQuizEditors(meta.quizEditors);
-      }
-      if (meta.memberNames && typeof meta.memberNames === "object") {
-        setMemberNames(meta.memberNames);
-      }
-    };
-
     const handleKicked = (payload = {}) => {
       toast.error("You were removed from the room by the host");
       const kickedRoom = normalizeRoomCode(payload.roomCode || roomCode);
@@ -175,6 +108,7 @@ const CodeCollab = () => {
       ) {
         localStorage.removeItem("hostRoomCode");
       }
+      window.dispatchEvent(new Event("storage"));
       socket.disconnect();
       nav("/dashboard");
     };
@@ -199,21 +133,16 @@ const CodeCollab = () => {
       toast.info(`${leavingClient} left room ${code}`);
     };
 
-    socket.on("active-room-members", handleMembers);
-    socket.on("room-meta", handleRoomMeta);
     socket.on("room:kicked", handleKicked);
     socket.on("editor", handleRemoteEditor);
     socket.on("leave-room", handleLeaveRoom);
     socket.on("connect", join);
 
-    setRoomMembers([currentUserId]);
     if (socket.connected) {
       join();
     }
 
     return () => {
-      socket.off("active-room-members", handleMembers);
-      socket.off("room-meta", handleRoomMeta);
       socket.off("room:kicked", handleKicked);
       socket.off("editor", handleRemoteEditor);
       socket.off("leave-room", handleLeaveRoom);
@@ -423,38 +352,6 @@ const CodeCollab = () => {
               </button>
             </div>
             <div className="flex items-center gap-3">
-              <div className="relative" ref={membersPopoverRef}>
-                <button
-                  type="button"
-                  onClick={() => setShowMembers((prev) => !prev)}
-                  className="flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-700/80 hover:bg-slate-700 border border-slate-600 text-xs font-medium text-emerald-400 transition-colors"
-                  title="View active room members"
-                >
-                  <Users size={14} />
-                  <span>
-                    {Array.from(new Set(roomMembers.filter(Boolean))).length || 1}{" "}
-                    Online
-                  </span>
-                </button>
-                {showMembers && (
-                  <div className="absolute right-0 top-full mt-2 z-50 w-80">
-                    <ActiveMembers
-                      members={roomMembers}
-                      currentUser={currentUserId}
-                      hostId={hostId}
-                      quizEditors={quizEditors}
-                      memberNames={{
-                        ...memberNames,
-                        [currentUserId]:
-                          memberNames[currentUserId] || currentUserName,
-                      }}
-                      onGrantQuiz={handleGrantQuiz}
-                      onRevokeQuiz={handleRevokeQuiz}
-                      onKickMember={handleKickMember}
-                    />
-                  </div>
-                )}
-              </div>
               <button
                 onClick={runCode}
                 disabled={isLoading}
