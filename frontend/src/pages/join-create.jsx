@@ -14,6 +14,7 @@ import {
   Rocket,
   Users,
   Settings,
+  BarChart3,
 } from "lucide-react";
 import axios from "axios";
 import { BACKEND_URL } from "../config";
@@ -277,16 +278,19 @@ const JoinCreate = () => {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
           {/* Left Column: Stats & Pomodoro */}
           <div className="lg:col-span-1 bg-slate-800/50 border border-slate-700 p-6 rounded-2xl flex flex-col gap-6">
-            <h3 className="text-xl font-bold text-purple-400 text-center">
-              ðŸ“Š Room Dashboard
+            <h3 className="text-xl font-bold text-purple-400 flex items-center justify-center gap-2">
+              <BarChart3 size={20} /> Room Dashboard
             </h3>
-            <div className="flex flex-col items-center">
+            <div className="flex flex-col items-center gap-2">
               <PomodoroCircle
                 time={pomodoroTime}
                 duration={POMODORO_DURATION}
                 isRunning={isRunning}
                 onToggle={togglePomodoro}
               />
+              <p className="text-xs font-medium tracking-wide uppercase text-slate-400">
+                Focus Timer
+              </p>
             </div>
             <div className="bg-slate-900/70 p-4 rounded-lg text-center">
               <h4 className="font-semibold text-yellow-400 mb-2 flex items-center justify-center gap-2">
