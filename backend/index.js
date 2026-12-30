@@ -692,6 +692,31 @@ io.on("connection", (socket) => {
     }
   });
 
+  socket.on("call:media-state", ({ roomCode, userId, hasVideo, isScreenSharing } = {}) => {
+    try {
+      const cleanRoom = normalizeRoomCode(roomCode || socket.data?.roomCode);
+      if (!cleanRoom) return;
+      const callPeers = getLiveCallSockets(cleanRoom).filter(
+        (id) => id !== socket.id
+      );
+      const statePayload = {
+        from: socket.id,
+        userId: String(userId || socket.data?.userId || "").trim(),
+        hasVideo: Boolean(hasVideo),
+        isScreenSharing: Boolean(isScreenSharing),
+      };
+      console.log(
+        `[Call] media-state (${cleanRoom}) from ${socket.id}:`,
+        statePayload
+      );
+      for (const peerId of callPeers) {
+        io.to(peerId).emit("call:media-state", statePayload);
+      }
+    } catch (error) {
+      console.error("Error in call:media-state:", error);
+    }
+  });
+
   socket.on("cursor-position", ({ userId, position }) => {
     try {
       const room = socket.roomCode;

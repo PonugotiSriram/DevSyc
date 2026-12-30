@@ -1,5 +1,5 @@
 ﻿import React, { useEffect, useRef, useState, useCallback } from "react";
-import { Maximize2, Minimize2, LayoutGrid, Expand } from "lucide-react";
+import { Maximize2, Minimize2, LayoutGrid, Expand, VideoOff } from "lucide-react";
 import { useCall } from "../context/CallContext";
 
 const VideoCall = () => {
@@ -9,6 +9,7 @@ const VideoCall = () => {
     activeRoom,
     localStream,
     remoteStreams,
+    peerMediaStates,
     isMuted,
     isCameraOff,
     screenSharing,
@@ -98,7 +99,8 @@ const VideoCall = () => {
           label={screenSharing ? "You (Sharing Screen)" : "You"}
           stream={localStream}
           muted
-          dimmed={isCameraOff && !screenSharing}
+          showPlaceholder={isCameraOff && !screenSharing}
+          placeholderText="Camera Off"
           borderClass={
             isSpotlight
               ? "border-emerald-400"
@@ -114,20 +116,25 @@ const VideoCall = () => {
 
     const remoteStream = remoteStreams[id];
     if (!remoteStream) return null;
+    const remoteState = peerMediaStates?.[id];
+    const isRemoteScreen = Boolean(remoteState?.isScreenSharing);
+    const remoteExplicitlyOff = remoteState?.hasVideo === false;
 
     return (
       <VideoTile
         key={id}
-        label={`Peer (${id.slice(0, 5)})`}
+        label={`Peer (${id.slice(0, 5)})${isRemoteScreen ? " • Sharing Screen" : ""}`}
         stream={remoteStream}
         muted={false}
-        dimmed={false}
+        showPlaceholder={remoteExplicitlyOff}
+        placeholderText="Camera Off"
+        isRemote
         borderClass={
           isSpotlight
             ? "border-purple-400"
             : "border-purple-500/80 hover:border-purple-400"
         }
-        forceContain={isSpotlight || isFullscreen}
+        forceContain={isRemoteScreen || isSpotlight || isFullscreen}
         isSpotlight={isSpotlight}
         isThumb={isThumb}
         onToggleFocus={() => toggleFocus(id)}
@@ -265,7 +272,9 @@ const VideoTile = ({
   label,
   stream,
   muted,
-  dimmed,
+  showPlaceholder,
+  placeholderText = "Camera Off",
+  isRemote = false,
   borderClass,
   forceContain,
   isSpotlight,
@@ -276,11 +285,35 @@ const VideoTile = ({
   const videoRef = useRef(null);
   const [tileFullscreen, setTileFullscreen] = useState(false);
   const [isScreenLike, setIsScreenLike] = useState(false);
+  const [remoteTrackInactive, setRemoteTrackInactive] = useState(false);
 
   // Bind srcObject whenever stream changes, tracks change, or layout moves between grid/spotlight/thumb
   useEffect(() => {
     const videoEl = videoRef.current;
-    if (!videoEl || !stream) return;
+    if (!videoEl || !stream) {
+      if (isRemote) setRemoteTrackInactive(true);
+      return;
+    }
+
+    let currentVideoTrack = null;
+
+    const handleTrackMuteOrEnd = () => {
+      if (isRemote) setRemoteTrackInactive(true);
+    };
+
+    const handleTrackUnmute = () => {
+      if (isRemote) setRemoteTrackInactive(false);
+      videoEl.play().catch(() => {});
+    };
+
+    const detachTrackListeners = () => {
+      if (currentVideoTrack) {
+        currentVideoTrack.removeEventListener("mute", handleTrackMuteOrEnd);
+        currentVideoTrack.removeEventListener("ended", handleTrackMuteOrEnd);
+        currentVideoTrack.removeEventListener("unmute", handleTrackUnmute);
+        currentVideoTrack = null;
+      }
+    };
 
     const bindStream = () => {
       if (videoEl.srcObject !== stream) {
@@ -288,19 +321,32 @@ const VideoTile = ({
       }
       videoEl.play().catch(() => {});
 
-      const videoTrack = stream.getVideoTracks?.()[0];
-      const trackLabel = videoTrack?.label || "";
-      if (/screen|window|display|monitor/i.test(trackLabel)) {
-        setIsScreenLike(true);
+      detachTrackListeners();
+      const videoTrack = stream.getVideoTracks?.()[0] || null;
+      currentVideoTrack = videoTrack;
+
+      if (isRemote) {
+        setRemoteTrackInactive(
+          !videoTrack || videoTrack.readyState === "ended" || videoTrack.muted
+        );
+      }
+
+      if (videoTrack) {
+        videoTrack.addEventListener("mute", handleTrackMuteOrEnd);
+        videoTrack.addEventListener("ended", handleTrackMuteOrEnd);
+        videoTrack.addEventListener("unmute", handleTrackUnmute);
+
+        const trackLabel = videoTrack.label || "";
+        if (/screen|window|display|monitor/i.test(trackLabel)) {
+          setIsScreenLike(true);
+        }
       }
     };
 
     const handleMetadata = () => {
       const w = videoEl.videoWidth || 0;
       const h = videoEl.videoHeight || 0;
-      if (w >= 1280 && w / Math.max(1, h) >= 1.5) {
-        setIsScreenLike(true);
-      }
+      setIsScreenLike(w >= 1280 && w / Math.max(1, h) >= 1.5);
     };
 
     bindStream();
@@ -310,12 +356,13 @@ const VideoTile = ({
     videoEl.addEventListener("resize", handleMetadata);
 
     return () => {
+      detachTrackListeners();
       stream.removeEventListener("addtrack", bindStream);
       stream.removeEventListener("removetrack", bindStream);
       videoEl.removeEventListener("loadedmetadata", handleMetadata);
       videoEl.removeEventListener("resize", handleMetadata);
     };
-  }, [stream, isSpotlight, isThumb]);
+  }, [stream, isSpotlight, isThumb, isRemote]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -344,6 +391,7 @@ const VideoTile = ({
   };
 
   const useContain = forceContain || isScreenLike || tileFullscreen;
+  const shouldHideVideo = Boolean(showPlaceholder || (isRemote && remoteTrackInactive));
 
   const sizeClass = tileFullscreen
     ? "w-screen h-screen rounded-none border-0"
@@ -375,8 +423,21 @@ const VideoTile = ({
         playsInline
         className={`w-full h-full ${
           useContain ? "object-contain bg-black" : "object-cover"
-        } ${dimmed ? "opacity-30" : "opacity-100"}`}
+        } ${shouldHideVideo ? "hidden" : "block"}`}
       />
+
+      {shouldHideVideo && (
+        <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-slate-950 text-slate-400">
+          <div className="w-12 h-12 rounded-full bg-slate-800/80 border border-slate-700 flex items-center justify-center">
+            <VideoOff size={isThumb ? 18 : 22} className="text-slate-400" />
+          </div>
+          {!isThumb && (
+            <span className="text-sm font-medium text-slate-300">
+              {placeholderText}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Label pill */}
       <div

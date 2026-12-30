@@ -37,18 +37,43 @@ export const CallProvider = ({ children }) => {
   const startingCallRef = useRef(false);
   const inCallRef = useRef(false);
   const activeRoomRef = useRef("");
+  const userIdRef = useRef("");
 
   const [isInCall, setIsInCall] = useState(false);
   const [connected, setConnected] = useState(false);
   const [localStream, setLocalStream] = useState(null);
   const [remoteUsers, setRemoteUsers] = useState([]);
   const [remoteStreams, setRemoteStreams] = useState({});
+  const [peerMediaStates, setPeerMediaStates] = useState({});
   const [isMuted, setIsMuted] = useState(false);
   const [isCameraOff, setIsCameraOff] = useState(false);
   const [screenSharing, setScreenSharing] = useState(false);
   const [activeRoom, setActiveRoom] = useState(
     normalizeRoomCode(localStorage.getItem("roomCode"))
   );
+
+  const getCurrentLocalHasVideo = () => {
+    if (screenTrackRef.current && screenTrackRef.current.readyState === "live") {
+      return true;
+    }
+    const camTrack = cameraStreamRef.current?.getVideoTracks?.()[0];
+    return Boolean(camTrack && camTrack.readyState === "live" && camTrack.enabled);
+  };
+
+  const emitMediaState = (hasVideo, isScreenSharing) => {
+    const socket = socketRef.current;
+    const roomCode =
+      activeRoomRef.current ||
+      normalizeRoomCode(localStorage.getItem("roomCode")) ||
+      "GLOBAL";
+    if (!socket || !socket.connected) return;
+    socket.emit("call:media-state", {
+      roomCode,
+      userId: userIdRef.current || socket.id,
+      hasVideo: Boolean(hasVideo),
+      isScreenSharing: Boolean(isScreenSharing),
+    });
+  };
 
   const flushPendingCandidates = async (peerId, pc) => {
     const queued = pendingCandidatesRef.current[peerId];
@@ -145,6 +170,7 @@ export const CallProvider = ({ children }) => {
       (localStorage.getItem("email") || "").split("@")[0] ||
       "User"
     ).trim();
+    userIdRef.current = userId;
     const userName = (
       localStorage.getItem("userName") ||
       localStorage.getItem("username") ||
@@ -183,6 +209,23 @@ export const CallProvider = ({ children }) => {
           userName,
           isCallSocket: true,
         });
+        emitMediaState(
+          getCurrentLocalHasVideo(),
+          Boolean(screenTrackRef.current && screenTrackRef.current.readyState === "live")
+        );
+      });
+
+      socket.on("call:media-state", ({ from, userId: remoteUid, hasVideo, isScreenSharing } = {}) => {
+        if (!from || from === socket.id) return;
+        console.log(`[WebRTC] call:media-state <- ${from}:`, { hasVideo, isScreenSharing });
+        setPeerMediaStates((prev) => ({
+          ...prev,
+          [from]: {
+            userId: remoteUid,
+            hasVideo: Boolean(hasVideo),
+            isScreenSharing: Boolean(isScreenSharing),
+          },
+        }));
       });
 
       socket.on("disconnect", (reason) => {
@@ -226,6 +269,10 @@ export const CallProvider = ({ children }) => {
             to: joinedSocketId,
             signal: offer,
           });
+          emitMediaState(
+            getCurrentLocalHasVideo(),
+            Boolean(screenTrackRef.current && screenTrackRef.current.readyState === "live")
+          );
         } catch (err) {
           console.error(`[WebRTC] Error creating offer (${joinedSocketId}):`, err);
         }
@@ -301,6 +348,11 @@ export const CallProvider = ({ children }) => {
         delete remoteTrackSetsRef.current[id];
         setRemoteUsers((prev) => prev.filter((u) => u !== id));
         setRemoteStreams((prev) => {
+          const updated = { ...prev };
+          delete updated[id];
+          return updated;
+        });
+        setPeerMediaStates((prev) => {
           const updated = { ...prev };
           delete updated[id];
           return updated;
@@ -426,6 +478,7 @@ export const CallProvider = ({ children }) => {
     setConnected(false);
     setRemoteUsers([]);
     setRemoteStreams({});
+    setPeerMediaStates({});
     setScreenSharing(false);
   };
 
@@ -450,7 +503,14 @@ export const CallProvider = ({ children }) => {
     const videoTracks = cameraStreamRef.current.getVideoTracks();
     if (videoTracks.length === 0) return;
     videoTracks.forEach((t) => (t.enabled = !t.enabled));
-    setIsCameraOff((prev) => !prev);
+    const hasLiveEnabledVideo = videoTracks.some(
+      (t) => t.readyState === "live" && t.enabled
+    );
+    setIsCameraOff(!hasLiveEnabledVideo);
+    const activeScreen = Boolean(
+      screenTrackRef.current && screenTrackRef.current.readyState === "live"
+    );
+    emitMediaState(activeScreen ? true : hasLiveEnabledVideo, activeScreen);
   };
 
   const toggleScreenShare = async () => {
@@ -536,6 +596,7 @@ export const CallProvider = ({ children }) => {
         };
 
         setScreenSharing(true);
+        emitMediaState(true, true);
       } catch (err) {
         console.error("Screen share error:", err);
       }
@@ -549,7 +610,11 @@ export const CallProvider = ({ children }) => {
     stoppingScreenRef.current = true;
 
     try {
-      const cameraTrack = cameraStreamRef.current?.getVideoTracks()[0] || null;
+      const rawCameraTrack = cameraStreamRef.current?.getVideoTracks()[0] || null;
+      const liveCameraTrack =
+        rawCameraTrack && rawCameraTrack.readyState === "live"
+          ? rawCameraTrack
+          : null;
       const roomCode =
         activeRoomRef.current ||
         activeRoom ||
@@ -560,11 +625,19 @@ export const CallProvider = ({ children }) => {
         try {
           const sender = getVideoSender(pc);
           if (sender) {
-            console.log(`[WebRTC] Restoring camera track -> ${peerId}`);
-            await sender.replaceTrack(cameraTrack);
-          } else if (cameraTrack && cameraStreamRef.current) {
-            pc.addTrack(cameraTrack, cameraStreamRef.current);
-            const offer = await pc.createOffer();
+            if (liveCameraTrack) {
+              console.log(`[WebRTC] Restoring live camera track -> ${peerId}`);
+              await sender.replaceTrack(liveCameraTrack);
+            } else {
+              console.log(`[WebRTC] No live camera track; clearing video sender -> ${peerId}`);
+              await sender.replaceTrack(null);
+            }
+          } else if (liveCameraTrack && cameraStreamRef.current) {
+            pc.addTrack(liveCameraTrack, cameraStreamRef.current);
+            const offer = await pc.createOffer({
+              offerToReceiveAudio: true,
+              offerToReceiveVideo: true,
+            });
             await pc.setLocalDescription(offer);
             socketRef.current?.emit("signal", {
               roomCode,
@@ -589,6 +662,7 @@ export const CallProvider = ({ children }) => {
 
       setLocalStream(cameraStreamRef.current || null);
       setScreenSharing(false);
+      emitMediaState(Boolean(liveCameraTrack && liveCameraTrack.enabled), false);
     } finally {
       stoppingScreenRef.current = false;
     }
@@ -603,6 +677,7 @@ export const CallProvider = ({ children }) => {
         localStream,
         remoteStreams,
         remoteUsers,
+        peerMediaStates,
         isMuted,
         isCameraOff,
         screenSharing,

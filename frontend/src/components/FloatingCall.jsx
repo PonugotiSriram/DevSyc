@@ -8,6 +8,7 @@ const FloatingCall = () => {
     isInCall,
     localStream,
     remoteStreams,
+    peerMediaStates,
     isMuted,
     isCameraOff,
     screenSharing,
@@ -90,7 +91,10 @@ const FloatingCall = () => {
         {/* Small thumbnail for remote peer if connected */}
         {remoteEntries.length > 0 && (
           <div className="absolute top-2 right-2 w-20 aspect-video rounded-lg overflow-hidden border border-purple-500 shadow-md bg-black">
-            <MiniRemoteVideo stream={remoteEntries[0][1]} />
+            <MiniRemoteVideo
+              stream={remoteEntries[0][1]}
+              mediaState={peerMediaStates?.[remoteEntries[0][0]]}
+            />
           </div>
         )}
       </div>
@@ -156,16 +160,49 @@ const RemoteAudioPlayer = ({ stream }) => {
 };
 
 // Mini video thumbnail for remote participant
-const MiniRemoteVideo = ({ stream }) => {
+const MiniRemoteVideo = ({ stream, mediaState }) => {
   const videoRef = useRef(null);
+  const [trackInactive, setTrackInactive] = React.useState(false);
 
   useEffect(() => {
     const videoEl = videoRef.current;
-    if (!videoEl || !stream) return;
+    if (!videoEl || !stream) {
+      setTrackInactive(true);
+      return;
+    }
+
+    let currentVideoTrack = null;
+
+    const handleInactive = () => setTrackInactive(true);
+    const handleActive = () => {
+      setTrackInactive(false);
+      videoEl.play().catch(() => {});
+    };
+
+    const detach = () => {
+      if (currentVideoTrack) {
+        currentVideoTrack.removeEventListener("mute", handleInactive);
+        currentVideoTrack.removeEventListener("ended", handleInactive);
+        currentVideoTrack.removeEventListener("unmute", handleActive);
+        currentVideoTrack = null;
+      }
+    };
 
     const bindStream = () => {
       videoEl.srcObject = stream;
       videoEl.play().catch(() => {});
+
+      detach();
+      const videoTrack = stream.getVideoTracks?.()[0] || null;
+      currentVideoTrack = videoTrack;
+      setTrackInactive(
+        !videoTrack || videoTrack.readyState === "ended" || videoTrack.muted
+      );
+      if (videoTrack) {
+        videoTrack.addEventListener("mute", handleInactive);
+        videoTrack.addEventListener("ended", handleInactive);
+        videoTrack.addEventListener("unmute", handleActive);
+      }
     };
 
     bindStream();
@@ -173,12 +210,27 @@ const MiniRemoteVideo = ({ stream }) => {
     stream.addEventListener("removetrack", bindStream);
 
     return () => {
+      detach();
       stream.removeEventListener("addtrack", bindStream);
       stream.removeEventListener("removetrack", bindStream);
     };
   }, [stream]);
 
-  return <video ref={videoRef} autoPlay playsInline className="w-full h-full object-cover" />;
+  const hideVideo = mediaState?.hasVideo === false || trackInactive;
+
+  return (
+    <div className="w-full h-full bg-slate-950 flex items-center justify-center">
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        className={`w-full h-full ${
+          mediaState?.isScreenSharing ? "object-contain bg-black" : "object-cover"
+        } ${hideVideo ? "hidden" : "block"}`}
+      />
+      {hideVideo && <VideoOff size={14} className="text-slate-400" />}
+    </div>
+  );
 };
 
 export default FloatingCall;
