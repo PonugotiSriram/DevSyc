@@ -1005,7 +1005,68 @@ const FALLBACK_QUIZ = [
   },
 ];
 
-const formatAiQuizQuestions = (rawQuizData) => {
+const ALLOWED_QUIZ_MODES = new Set(["classic", "battle"]);
+const ALLOWED_QUIZ_DIFFICULTIES = new Set(["easy", "medium", "hard", "mixed"]);
+const ALLOWED_QUESTION_TYPES = new Set([
+  "mcq",
+  "true_false",
+  "code_output",
+  "find_bug",
+]);
+const ALLOWED_QUIZ_COUNTS = [5, 10, 15, 20];
+
+const normalizeQuizSettings = (body = {}) => {
+  const rawMode = String(body.mode || "classic").trim().toLowerCase();
+  const mode = ALLOWED_QUIZ_MODES.has(rawMode) ? rawMode : "classic";
+
+  const rawDiff = String(body.difficulty || "medium").trim().toLowerCase();
+  const difficulty = ALLOWED_QUIZ_DIFFICULTIES.has(rawDiff) ? rawDiff : "medium";
+
+  const rawDuration = Number(body.durationMinutes);
+  const durationMinutes =
+    Number.isFinite(rawDuration) && rawDuration >= 1
+      ? Math.min(180, Math.round(rawDuration))
+      : 10;
+
+  const rawPerQ = Number(body.perQuestionSeconds);
+  const perQuestionSeconds =
+    Number.isFinite(rawPerQ) && rawPerQ >= 5
+      ? Math.min(300, Math.round(rawPerQ))
+      : 30;
+
+  const rawCount = Number(body.count);
+  const count = ALLOWED_QUIZ_COUNTS.includes(rawCount) ? rawCount : 5;
+
+  const rawTypes = Array.isArray(body.questionTypes)
+    ? body.questionTypes
+    : typeof body.questionTypes === "string"
+      ? body.questionTypes.split(",")
+      : [];
+  const questionTypes = Array.from(
+    new Set(
+      rawTypes
+        .map((t) => String(t || "").trim().toLowerCase())
+        .filter((t) => ALLOWED_QUESTION_TYPES.has(t))
+    )
+  );
+
+  const topicSource = body.topic ?? body.subjects ?? "";
+  const topic = Array.isArray(topicSource)
+    ? topicSource.map((s) => String(s).trim()).filter(Boolean).join(", ")
+    : String(topicSource || "").trim();
+
+  return {
+    mode,
+    difficulty,
+    durationMinutes,
+    perQuestionSeconds,
+    count,
+    questionTypes: questionTypes.length > 0 ? questionTypes : ["mcq"],
+    topic,
+  };
+};
+
+const formatAiQuizQuestions = (rawQuizData, fallbackTopic = "") => {
   if (!Array.isArray(rawQuizData)) return [];
 
   return rawQuizData
@@ -1013,28 +1074,30 @@ const formatAiQuizQuestions = (rawQuizData) => {
       if (!q || typeof q !== "object") return null;
       const questionText =
         typeof q.question === "string" ? q.question.trim() : "";
-      const options = Array.isArray(q.options)
-        ? q.options.map((opt) => String(opt).trim()).filter(Boolean)
+      const rawType = String(q.type || "mcq").trim().toLowerCase();
+      const type = ALLOWED_QUESTION_TYPES.has(rawType) ? rawType : "mcq";
+
+      let options = Array.isArray(q.options)
+        ? q.options.map((opt) => String(opt ?? "").trim()).filter(Boolean)
         : [];
+      if (type === "true_false" && options.length < 2) {
+        options = ["True", "False"];
+      }
       if (!questionText || options.length < 2) return null;
 
       let correctAnswer = -1;
+      const rawCorrect =
+        q.correctAnswer !== undefined ? q.correctAnswer : q.correctOption;
+
       if (
-        typeof q.correctOption === "number" &&
-        Number.isInteger(q.correctOption) &&
-        q.correctOption >= 0 &&
-        q.correctOption < options.length
+        typeof rawCorrect === "number" &&
+        Number.isInteger(rawCorrect) &&
+        rawCorrect >= 0 &&
+        rawCorrect < options.length
       ) {
-        correctAnswer = q.correctOption;
-      } else if (
-        typeof q.correctAnswer === "number" &&
-        Number.isInteger(q.correctAnswer) &&
-        q.correctAnswer >= 0 &&
-        q.correctAnswer < options.length
-      ) {
-        correctAnswer = q.correctAnswer;
-      } else if (q.correctOption !== undefined && q.correctOption !== null) {
-        const target = String(q.correctOption).trim();
+        correctAnswer = rawCorrect;
+      } else if (rawCorrect !== undefined && rawCorrect !== null) {
+        const target = String(rawCorrect).trim();
         correctAnswer = options.indexOf(target);
         if (correctAnswer < 0) {
           correctAnswer = options.findIndex(
@@ -1048,18 +1111,27 @@ const formatAiQuizQuestions = (rawQuizData) => {
       }
 
       return {
+        type,
+        topic:
+          (typeof q.topic === "string" && q.topic.trim()) ||
+          fallbackTopic ||
+          "General",
         question: questionText,
+        codeSnippet:
+          typeof q.codeSnippet === "string" ? q.codeSnippet.trim() : "",
         options,
         correctAnswer,
-        explanation: typeof q.explanation === "string" ? q.explanation.trim() : "",
+        explanation:
+          typeof q.explanation === "string" ? q.explanation.trim() : "",
       };
     })
     .filter(Boolean);
 };
 
 app.post("/api/init-quiz", async (req, res) => {
-  const { subjects, difficulty } = req.body || {};
-  const roomCode = normalizeRoomCode(req.body?.roomCode);
+  const body = req.body || {};
+  const roomCode = normalizeRoomCode(body.roomCode);
+  const shouldSave = body.save !== false;
 
   if (!roomCode) {
     return res
@@ -1067,53 +1139,82 @@ app.post("/api/init-quiz", async (req, res) => {
       .json({ success: false, error: "roomCode is required." });
   }
 
-  const normalizedSubjects = Array.isArray(subjects)
-    ? subjects.map((s) => String(s).trim()).filter(Boolean).join(", ")
-    : typeof subjects === "string"
-      ? subjects.split(",").map((s) => s.trim()).filter(Boolean).join(", ")
-      : "";
-
+  const settings = normalizeQuizSettings(body);
   let formattedData;
   let usedFallback = false;
 
   try {
-    const response = await generateQuiz(normalizedSubjects, difficulty);
+    const response = await generateQuiz({
+      topic: settings.topic,
+      count: settings.count,
+      difficulty: settings.difficulty,
+      questionTypes: settings.questionTypes,
+    });
     const rawQuizData = Array.isArray(response)
       ? response
       : response?.questions || [];
 
-    formattedData = formatAiQuizQuestions(rawQuizData);
+    formattedData = formatAiQuizQuestions(rawQuizData, settings.topic);
     if (!formattedData.length) {
       throw new Error("No valid questions returned from AI generator.");
     }
 
     console.log(
-      "AI quiz generated successfully:",
-      formattedData.length,
-      "questions."
+      `AI quiz generated successfully: ${formattedData.length} questions (mode=${settings.mode}, difficulty=${settings.difficulty}, types=${settings.questionTypes.join(",")}).`
     );
   } catch (aiError) {
     console.error(
       "AI quiz generation failed; using fallback quiz:",
       aiError.message
     );
-    formattedData = FALLBACK_QUIZ;
+    formattedData = formatAiQuizQuestions(FALLBACK_QUIZ, settings.topic || "Web Basics");
     usedFallback = true;
+  }
+
+  if (!shouldSave) {
+    return res.json({
+      success: true,
+      usedFallback,
+      saved: false,
+      message: usedFallback
+        ? "AI quiz generation failed; loaded fallback quiz for preview."
+        : "Quiz generated! Review and edit before publishing.",
+      quizData: formattedData,
+      mode: settings.mode,
+      difficulty: settings.difficulty,
+      durationMinutes: settings.durationMinutes,
+      perQuestionSeconds: settings.perQuestionSeconds,
+      topic: settings.topic,
+    });
   }
 
   try {
     await Quiz.findOneAndUpdate(
       { roomCode },
-      { roomCode, quizData: formattedData },
+      {
+        roomCode,
+        mode: settings.mode,
+        difficulty: settings.difficulty,
+        durationMinutes: settings.durationMinutes,
+        perQuestionSeconds: settings.perQuestionSeconds,
+        topic: settings.topic,
+        quizData: formattedData,
+      },
       { upsert: true, new: true }
     );
     return res.json({
       success: true,
       usedFallback,
+      saved: true,
       message: usedFallback
         ? "AI quiz generation failed; loaded fallback quiz."
         : "Quiz initialized successfully!",
       quizData: formattedData,
+      mode: settings.mode,
+      difficulty: settings.difficulty,
+      durationMinutes: settings.durationMinutes,
+      perQuestionSeconds: settings.perQuestionSeconds,
+      topic: settings.topic,
     });
   } catch (dbError) {
     console.error("DB error saving quiz:", dbError);
@@ -1125,19 +1226,22 @@ app.post("/api/init-quiz", async (req, res) => {
 
 app.post("/api/save-quiz", async (req, res) => {
   try {
-    const roomCode = normalizeRoomCode(req.body?.roomCode);
-    const quizData = req.body?.quizData;
+    const body = req.body || {};
+    const roomCode = normalizeRoomCode(body.roomCode);
+    const rawQuizData = body.quizData;
 
     // Validate received data
-    if (!roomCode || !Array.isArray(quizData)) {
+    if (!roomCode || !Array.isArray(rawQuizData) || rawQuizData.length === 0) {
       return res
         .status(400)
         .json({ success: false, message: "Invalid JSON format" });
     }
 
-    for (const question of quizData) {
+    for (const question of rawQuizData) {
       if (
+        !question ||
         typeof question.question !== "string" ||
+        !question.question.trim() ||
         !Array.isArray(question.options) ||
         question.options.length < 2 ||
         typeof question.correctAnswer !== "number" ||
@@ -1150,16 +1254,33 @@ app.post("/api/save-quiz", async (req, res) => {
       }
     }
 
-    // Save to DB
-    let existingQuiz = await Quiz.findOne({ roomCode });
-    if (existingQuiz) {
-      existingQuiz.quizData = quizData;
-      await existingQuiz.save();
-    } else {
-      await Quiz.create({ roomCode, quizData });
-    }
+    const settings = normalizeQuizSettings(body);
+    const quizData = formatAiQuizQuestions(rawQuizData, settings.topic);
 
-    res.json({ success: true, message: "Quiz saved successfully!" });
+    const saved = await Quiz.findOneAndUpdate(
+      { roomCode },
+      {
+        roomCode,
+        mode: settings.mode,
+        difficulty: settings.difficulty,
+        durationMinutes: settings.durationMinutes,
+        perQuestionSeconds: settings.perQuestionSeconds,
+        topic: settings.topic,
+        quizData,
+      },
+      { upsert: true, new: true }
+    );
+
+    res.json({
+      success: true,
+      message: "Quiz saved successfully!",
+      quizData: saved.quizData,
+      mode: saved.mode,
+      difficulty: saved.difficulty,
+      durationMinutes: saved.durationMinutes,
+      perQuestionSeconds: saved.perQuestionSeconds,
+      topic: saved.topic,
+    });
   } catch (error) {
     console.error("Error saving quiz:", error);
     res.status(500).json({ success: false, message: "Server error" });
@@ -1183,7 +1304,15 @@ app.post("/api/get-quiz", async (req, res) => {
         .status(404)
         .json({ success: false, message: "No quiz found for this room." });
     }
-    return res.json({ success: true, quizData: quiz.quizData });
+    return res.json({
+      success: true,
+      quizData: quiz.quizData,
+      mode: quiz.mode || "classic",
+      difficulty: quiz.difficulty || "medium",
+      durationMinutes: quiz.durationMinutes || 10,
+      perQuestionSeconds: quiz.perQuestionSeconds || 30,
+      topic: quiz.topic || "",
+    });
   } catch (error) {
     console.error("Quiz fetch error:", error);
     return res.status(500).json({ success: false, message: error.message });
@@ -1192,15 +1321,41 @@ app.post("/api/get-quiz", async (req, res) => {
 
 app.post("/results", async (req, res) => {
   try {
-    const { userId, score, totalQuestions, answers } = req.body || {};
-    const roomCode = normalizeRoomCode(req.body?.roomCode);
-
-    const newResult = new Result({
+    const {
       userId,
-      roomCode,
+      userName,
       score,
       totalQuestions,
+      total,
+      accuracy,
+      timeTakenSeconds,
       answers,
+      aiReport,
+    } = req.body || {};
+    const roomCode = normalizeRoomCode(req.body?.roomCode);
+    const safeAnswers = Array.isArray(answers) ? answers : [];
+    const resolvedTotal = Number(total ?? totalQuestions ?? safeAnswers.length ?? 0);
+    const resolvedScore = Number(score ?? 0);
+    const resolvedAccuracy =
+      accuracy !== undefined && Number.isFinite(Number(accuracy))
+        ? Number(accuracy)
+        : resolvedTotal > 0
+          ? Math.round((resolvedScore / resolvedTotal) * 100)
+          : 0;
+
+    const newResult = new Result({
+      userId: String(userId || "").trim(),
+      userName: String(userName || "").trim(),
+      roomCode,
+      score: resolvedScore,
+      totalQuestions: resolvedTotal,
+      total: resolvedTotal,
+      accuracy: resolvedAccuracy,
+      timeTakenSeconds: Number.isFinite(Number(timeTakenSeconds))
+        ? Math.max(0, Math.round(Number(timeTakenSeconds)))
+        : 0,
+      answers: safeAnswers,
+      aiReport: aiReport ?? null,
     });
 
     await newResult.save();

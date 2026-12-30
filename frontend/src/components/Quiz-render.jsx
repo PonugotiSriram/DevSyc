@@ -97,6 +97,7 @@ export function QuizRenderer({ roomCode: roomCodeProp, userId, onExit }) {
   const [score, setScore] = useState(0);
   const [showResults, setShowResults] = useState(false);
   const [answers, setAnswers] = useState([]);
+  const [quizStartedAt] = useState(() => Date.now());
   const nav = useNavigate();
 
   const handleExit = () => {
@@ -172,10 +173,18 @@ export function QuizRenderer({ roomCode: roomCodeProp, userId, onExit }) {
     if (isCorrect) {
       setScore((prevScore) => prevScore + 1);
     }
-    setAnswers([
+    const nextAnswers = [
       ...answers,
-      { questionIndex: currentQuestion, selectedAnswer, isCorrect },
-    ]);
+      {
+        questionIndex: currentQuestion,
+        selectedAnswer,
+        correctAnswer: question.correctAnswer,
+        isCorrect,
+        topic: question.topic || "",
+        type: question.type || "mcq",
+      },
+    ];
+    setAnswers(nextAnswers);
     setSubmitted(true);
   };
 
@@ -192,11 +201,28 @@ export function QuizRenderer({ roomCode: roomCodeProp, userId, onExit }) {
 
   const saveResults = async () => {
     try {
+      const timeTakenSeconds = Math.max(
+        0,
+        Math.round((Date.now() - quizStartedAt) / 1000)
+      );
+      const userName = (
+        localStorage.getItem("userName") ||
+        localStorage.getItem("username") ||
+        localStorage.getItem("name") ||
+        ""
+      ).trim();
+      const accuracy =
+        totalQuestions > 0 ? Math.round((score / totalQuestions) * 100) : 0;
+
       await axios.post(`${BACKEND_URL}/results`, {
         userId,
+        userName,
         roomCode,
         score,
         totalQuestions,
+        total: totalQuestions,
+        accuracy,
+        timeTakenSeconds,
         answers,
       });
     } catch (error) {
@@ -224,9 +250,30 @@ export function QuizRenderer({ roomCode: roomCodeProp, userId, onExit }) {
             </div>
           </div>
 
-          <h2 className="text-2xl font-bold text-white my-6">
+          {(question.type || question.topic) && (
+            <div className="flex items-center gap-2 flex-wrap mt-3">
+              {question.type && (
+                <span className="text-[11px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                  {question.type.replace("_", " ")}
+                </span>
+              )}
+              {question.topic && (
+                <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-slate-700 text-slate-300">
+                  {question.topic}
+                </span>
+              )}
+            </div>
+          )}
+
+          <h2 className="text-2xl font-bold text-white my-5">
             {question.question}
           </h2>
+
+          {question.codeSnippet && (
+            <pre className="mb-5 p-4 rounded-lg bg-slate-950 border border-slate-700 text-cyan-200 font-mono text-xs sm:text-sm overflow-x-auto leading-relaxed">
+              <code>{question.codeSnippet}</code>
+            </pre>
+          )}
 
           <div className="space-y-3">
             {question.options.map((option, index) => {
